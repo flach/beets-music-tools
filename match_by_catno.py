@@ -14,11 +14,11 @@ SKIP_LOG = os.path.expanduser("~/Music/beets_catno_16bit_remaining.log")
 CATNO_RE = re.compile(r'([A-Za-z0-9-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
 
 LABEL_NAME_MAP = {
-    "BIS": ["BIS"],
-    "PTC": ["PENTATONE", "PTC"],
-    "HMC": ["HARMONIA MUNDI", "HMC"],
+    "BIS": ["BIS", "BIS RECORDS"],
+    "PTC": ["PENTATONE", "PENTATONE CLASSICS", "PTC"],
+    "HMC": ["HARMONIA MUNDI", "HARMONIA MUNDI CLASSIQUE", "HMC"],
     "HMM": ["HARMONIA MUNDI", "HMM"],
-    "BPHR": ["BERLINER", "BPHR"],
+    "BPHR": ["BERLINER", "BERLINER PHILHARMONIKER", "BPHR"],
     "NAXOS": ["NAXOS"],
 }
 
@@ -40,10 +40,7 @@ def clean_text_for_search(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 def get_imported_catalog_info():
-    """
-    Scans beets library for already-imported albums and maps catalog/album tokens.
-    Uses Unicode NFD normalization so 'Königin' -> 'KONIGIN' matching 'Konigin'.
-    """
+    """Scans beets library for already-imported albums and maps catalog/album tokens."""
     imported_tokens = set()
     album_path_map = {}
     try:
@@ -59,7 +56,6 @@ def get_imported_catalog_info():
             album = parts[1] if len(parts) > 1 else ""
             path = parts[2] if len(parts) > 2 else ""
 
-            # Extract clean normalized tokens with NFD unicode decomposition
             for text in (catno, album, os.path.basename(path)):
                 clean_text = clean_text_for_search(text)
                 clean_token = re.sub(r'[^A-Z0-9]', '', clean_text.upper())
@@ -68,7 +64,6 @@ def get_imported_catalog_info():
                     if path:
                         album_path_map[clean_token] = path
 
-                # Also extract title without brackets for path
                 clean_path_title = re.sub(r'\s*\[[^\]]*\]', '', os.path.basename(path))
                 clean_path_token = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_path_title).upper())
                 if clean_path_token:
@@ -198,8 +193,7 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
             if num_match and (label_match or prefix_cat_match):
                 return True
 
-            return False
-
+        # Fallback title keyword overlap check (works even when MB API catalog field is empty)
         clean_search_title = clean_text_for_search(clean_title)
         title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title)
                        if len(w) > 3 and w.lower() not in GENERIC_STOP_WORDS]
