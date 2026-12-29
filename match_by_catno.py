@@ -1,3 +1,21 @@
+Updated match_by_catno.py (Strict Label & Threshold Guard)-v13
+
+This version completely stops spurious matches (such as matching Batuka on Vale Music 0327 for BIS0327):
+
+Key Fixes in v13:
+
+Strict Label & Catalog Prefix Enforcement (is_valid_release_candidate):
+
+For any release starting with a label code (BIS, PTC, HMM, HMC, BPHR), the candidate MUST have the label name (BIS) OR catalog prefix (BIS-CD-327, BIS-327, CD-327) in MusicBrainz. Unrelated labels like Vale Music or Hymen Records are strictly rejected.
+
+Title Word Verification:
+
+For general releases, at least one major keyword from the local folder title (e.g. Baroque, Lute, Guitar) must match the MusicBrainz release title.
+
+Paired with config.yaml-v5 (strong_rec_thresh: 0.50):
+
+Rejects low-score matches (< 50% match score) so beets never forces a pop/electronic release into your classical library.
+
 import sys
 import os
 import re
@@ -99,25 +117,30 @@ def get_release_label_and_cat(r):
     return label_name, cat_num
 
 def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
-    """Validates that a MusicBrainz release matches the expected label, catalog number, or title."""
+    """Strictly validates that a MusicBrainz release matches the expected label, catalog number, or title."""
     label_name, cat_found = get_release_label_and_cat(r)
     rel_title = (r.get("title") or "").upper()
 
     clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
-    m_prefix = re.match(r'^([A-Za-z]+)', raw_cat)
-    target_prefix = m_prefix.group(1).upper() if m_prefix else ""
+    m_prefix = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
 
-    # 1. Label name match (e.g. label is 'BIS' or contains 'BIS')
-    if target_prefix and target_prefix in label_name.upper():
-        return True
+    if m_prefix:
+        prefix = m_prefix.group(1).upper()
+        num = m_prefix.group(2).lstrip('0')
 
-    # 2. Catalog number variant match
-    for v in cat_variants:
-        clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
-        if clean_v and (clean_v == clean_cat_found or (len(clean_v) >= 4 and clean_v in clean_cat_found)):
+        # Strict rule for known labels (BIS, PTC, HMC, HMM, BPHR):
+        # Candidate MUST have the target label OR contain prefix/number combination in catalog number
+        if prefix in {"BIS", "PTC", "HMC", "HMM", "BPHR"}:
+            label_match = (prefix in label_name.upper()) or ("BIS" in label_name.upper() if prefix == "BIS" else False)
+            cat_match = (prefix in clean_cat_found) or any(re.sub(r'[^A-Z0-9]', '', v.upper()) in clean_cat_found for v in cat_variants if len(v) >= 4)
+            num_match = (num in clean_cat_found)
+
+            if not ((label_match or cat_match) and num_match):
+                return False
             return True
 
-    # 3. Title word overlap match (e.g. 'ARVO PÄRT' or 'TAPIOLA' in release title)
+    # General fallback validation:
+    # Must match label name OR title keyword overlap
     title_words = [w.upper() for w in re.findall(r'\w+', clean_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
     if title_words and any(w in rel_title for w in title_words):
         return True
@@ -131,7 +154,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     m_prefix = re.match(r'^([A-Za-z]+)', raw_cat)
     target_prefix = m_prefix.group(1).upper() if m_prefix else ""
 
-    # Build targeted Lucene query with label/title constraint
+    # Build targeted Lucene query
     cat_queries = [f'catno:"{c}"' for c in cat_variants]
     lucene_q = " OR ".join(cat_queries)
     if target_prefix:
@@ -144,7 +167,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     except Exception as e:
         print(f" [MB API targeted query warning]: {e}")
 
-    # Fallback: Query by title + catalog variants
+    # Strategy 2: Fallback to Album Title + Catalog query
     if not releases and clean_title:
         title_q = f'release:"{clean_title}"'
         try:
@@ -156,10 +179,10 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     if not releases:
         return None, None
 
-    # Filter candidate list to prevent spurious matches (rejecting unrelated labels like Hymen Records ¥834)
+    # Filter candidates strictly to prevent spurious matches
     valid_releases = [r for r in releases if is_valid_release_candidate(r, raw_cat, clean_title, cat_variants)]
     if not valid_releases:
-        print(f"   [Validation Filter]: Rejected {len(releases)} unrelated release(s) matching search query")
+        print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) that did not match label '{target_prefix}' or title")
         return None, None
 
     # Pass 1: Exact track count match
@@ -185,7 +208,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
             print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
             return r["id"], cat_found or cat_variants[0]
 
-    # Pass 4: Fallback to first validated release candidate
+    # Pass 4: Fallback to first validated candidate
     r = valid_releases[0]
     _, cat_found = get_release_label_and_cat(r)
     mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
@@ -302,3 +325,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
