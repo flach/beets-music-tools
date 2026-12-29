@@ -3,6 +3,7 @@ library: ~/Music/beets_stereo.db
 asciify_paths: yes
 
 import:
+  threads: 1               # Single-threaded import to prevent macOS SMB kernel panics
   copy: yes
   write: yes
   timid: no
@@ -15,8 +16,8 @@ plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hoo
 
 hook:
   hooks:
-    - event: item_copied
-      command: sh -c 'src_dir=$(dirname "{source}"); dst_dir=$(dirname "{destination}"); find "$src_dir" -maxdepth 2 -type f \( -iname "*.pdf" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \) -exec cp -n {} "$dst_dir/" \;'
+    - event: album_copied   # Changed from item_copied to run 'find' once per album instead of once per track
+      command: sh -c 'src_dir=$(dirname "{source}"); dst_dir=$(dirname "{destination}"); find "$src_dir" -maxdepth 2 -type f \\( -iname "*.pdf" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \\) -exec cp -n {} "$dst_dir/" \;'
 
 chroma:
   auto: no
