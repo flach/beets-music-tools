@@ -38,15 +38,13 @@ def expand_catno_variants(raw_cat):
         variants = []
         for n in dict.fromkeys([num_clean, num_raw, num_padded]):
             variants.extend([
-                f"CD-{n}{suffix}",
-                f"SACD-{n}{suffix}",
                 f"{p}-SACD-{n}{suffix}",
                 f"{p}-CD-{n}{suffix}",
-                f"{p}-LP-{n}{suffix}",
+                f"CD-{n}{suffix}",
+                f"SACD-{n}{suffix}",
                 f"{p}-{n}{suffix}",
                 f"{p} {n}{suffix}",
                 f"{p}{n}{suffix}",
-                f"{n}{suffix}",
             ])
         return list(dict.fromkeys(variants))
 
@@ -69,8 +67,8 @@ def expand_catno_variants(raw_cat):
         p = m2.group(1).upper()
         num_raw = m2.group(2)
         num_clean_val = num_raw.lstrip('0') or '0'
-        suffix = m2.group(3) if len(m2.groups()) > 2 else ""
-        suffixes = list(dict.fromkeys([suffix, ""])) if suffix.upper() in {"W", "H", "D"} else [suffix]
+        suffix = m2.group(3) if len(m2.groups()) >= 3 else ""
+        suffixes = list(dict.fromkeys([suffix, ""])) if suffix and suffix.upper() in {"W", "H", "D"} else [suffix]
         variants = []
         for n in dict.fromkeys([num_raw, num_clean_val]):
             for s in suffixes:
@@ -78,7 +76,6 @@ def expand_catno_variants(raw_cat):
                     f"{p}-{n}{s}",
                     f"{p} {n}{s}",
                     f"{p}{n}{s}",
-                    f"{n}{s}",
                 ])
         return list(dict.fromkeys(variants))
 
@@ -88,109 +85,112 @@ def expand_catno_variants(raw_cat):
 
     return [raw_cat]
 
-def get_cat_from_release(r, fallback):
-    """Safely extracts catalog number without Index/Key errors if label-info-list is empty."""
+def get_release_label_and_cat(r):
+    """Safely extracts label name and catalog number from MusicBrainz release record."""
     label_info = r.get("label-info-list")
+    label_name = ""
+    cat_num = ""
     if label_info and len(label_info) > 0:
-        return label_info[0].get("catalog-number", fallback) or fallback
-    return fallback
+        info = label_info[0]
+        cat_num = info.get("catalog-number", "") or ""
+        label_obj = info.get("label")
+        if label_obj and isinstance(label_obj, dict):
+            label_name = label_obj.get("name", "") or ""
+    return label_name, cat_num
+
+def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
+    """Validates that a MusicBrainz release matches the expected label, catalog number, or title."""
+    label_name, cat_found = get_release_label_and_cat(r)
+    rel_title = (r.get("title") or "").upper()
+
+    clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
+    m_prefix = re.match(r'^([A-Za-z]+)', raw_cat)
+    target_prefix = m_prefix.group(1).upper() if m_prefix else ""
+
+    # 1. Label name match (e.g. label is 'BIS' or contains 'BIS')
+    if target_prefix and target_prefix in label_name.upper():
+        return True
+
+    # 2. Catalog number variant match
+    for v in cat_variants:
+        clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
+        if clean_v and (clean_v == clean_cat_found or (len(clean_v) >= 4 and clean_v in clean_cat_found)):
+            return True
+
+    # 3. Title word overlap match (e.g. 'ARVO PÄRT' or 'TAPIOLA' in release title)
+    title_words = [w.upper() for w in re.findall(r'\w+', clean_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
+    if title_words and any(w in rel_title for w in title_words):
+        return True
+
+    return False
 
 def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     cat_variants = expand_catno_variants(raw_cat)
     clean_title = re.sub(r'\s*\([^)]*\)\s*$', '', folder_name).strip()
 
-    # Extract numeric portions for wildcard queries
-    nums = set()
-    for v in cat_variants:
-        m = re.search(r'\d+', v)
-        if m:
-            nums.add(m.group(0))
-            nums.add(m.group(0).lstrip('0'))
+    m_prefix = re.match(r'^([A-Za-z]+)', raw_cat)
+    target_prefix = m_prefix.group(1).upper() if m_prefix else ""
 
-    # Strategy 1: Catalog search
-    terms = []
-    for c in cat_variants:
-        terms.append(f'catno:"{c}"')
-        if '-' not in c and ' ' not in c:
-            terms.append(f'catno:{c}')
-
-    for n in nums:
-        if n and len(n) >= 3:
-            terms.append(f'catno:{n}')
-            terms.append(f'catno:*{n}*')
-
-    lucene_q = " OR ".join(list(dict.fromkeys(terms)))
+    # Build targeted Lucene query with label/title constraint
+    cat_queries = [f'catno:"{c}"' for c in cat_variants]
+    lucene_q = " OR ".join(cat_queries)
+    if target_prefix:
+        lucene_q = f'({lucene_q}) AND (label:"{target_prefix}" OR label:{target_prefix} OR release:"{clean_title}")'
 
     releases = []
     try:
         res = musicbrainzngs.search_releases(query=lucene_q, limit=25)
         releases = res.get("release-list", [])
     except Exception as e:
-        print(f" [MB API catalog query warning]: {e}")
+        print(f" [MB API targeted query warning]: {e}")
 
-    # Strategy 2: Fallback to Album Title + Catalog query if catalog query returned 0 results
+    # Fallback: Query by title + catalog variants
     if not releases and clean_title:
         title_q = f'release:"{clean_title}"'
-        if nums:
-            num_or = " OR ".join(f'catno:{n}' for n in nums if len(n) >= 3)
-            title_q = f'release:"{clean_title}" AND ({num_or})'
         try:
             res = musicbrainzngs.search_releases(query=title_q, limit=25)
             releases = res.get("release-list", [])
         except Exception as e:
             print(f" [MB API title query warning]: {e}")
 
-    # Strategy 3: Pure Title query fallback
-    if not releases and clean_title:
-        try:
-            res = musicbrainzngs.search_releases(query=f'release:"{clean_title}"', limit=25)
-            releases = res.get("release-list", [])
-        except Exception as e:
-            print(f" [MB API pure title query warning]: {e}")
-
     if not releases:
         return None, None
 
+    # Filter candidate list to prevent spurious matches (rejecting unrelated labels like Hymen Records ¥834)
+    valid_releases = [r for r in releases if is_valid_release_candidate(r, raw_cat, clean_title, cat_variants)]
+    if not valid_releases:
+        print(f"   [Validation Filter]: Rejected {len(releases)} unrelated release(s) matching search query")
+        return None, None
+
     # Pass 1: Exact track count match
-    for r in releases:
+    for r in valid_releases:
         mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
         if mb_count == track_count:
-            cat_found = get_cat_from_release(r, cat_variants[0])
-            return r["id"], cat_found
+            _, cat_found = get_release_label_and_cat(r)
+            return r["id"], cat_found or cat_variants[0]
 
     # Pass 2: Sum tracks across multi-disc media
-    for r in releases:
+    for r in valid_releases:
         media_total = sum(int(m.get("track-count", 0)) for m in r.get("medium-list", []))
         if media_total == track_count:
-            cat_found = get_cat_from_release(r, cat_variants[0])
+            _, cat_found = get_release_label_and_cat(r)
             print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
-            return r["id"], cat_found
+            return r["id"], cat_found or cat_variants[0]
 
     # Pass 3: Tolerant match (within ±tolerance tracks)
-    for r in releases:
+    for r in valid_releases:
         mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
         if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
-            cat_found = get_cat_from_release(r, cat_variants[0])
+            _, cat_found = get_release_label_and_cat(r)
             print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
-            return r["id"], cat_found
+            return r["id"], cat_found or cat_variants[0]
 
-    # Pass 4: Catalog Match Fallback for eClassical movement splits
-    for r in releases:
-        cat_found = get_cat_from_release(r, "")
-        clean_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
-        for v in cat_variants:
-            clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
-            if clean_v and (clean_v in clean_found or clean_found in clean_v):
-                mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-                print(f"   [Catalog Match Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
-                return r["id"], cat_found
-
-    # Pass 5: Single/First result fallback
-    r = releases[0]
-    cat_found = get_cat_from_release(r, cat_variants[0])
+    # Pass 4: Fallback to first validated release candidate
+    r = valid_releases[0]
+    _, cat_found = get_release_label_and_cat(r)
     mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-    print(f"   [Single Result Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
-    return r["id"], cat_found
+    print(f"   [Validated Fallback Match]: Accepting MBID {r['id']} ({r.get('title')}) — local has {track_count} tracks, MB lists {mb_count}")
+    return r["id"], cat_found or cat_variants[0]
 
 def stage_and_unify_album(src_folder, folder_name, stage_dir):
     if os.path.exists(stage_dir):
@@ -296,7 +296,7 @@ def main():
             if os.path.exists(stage_dir):
                 shutil.rmtree(stage_dir)
         else:
-            print(f" -> No track-count MusicBrainz match for {raw_cat}")
+            print(f" -> No valid MusicBrainz match for {raw_cat}")
             if os.path.exists(stage_dir):
                 shutil.rmtree(stage_dir)
 
