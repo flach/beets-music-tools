@@ -11,7 +11,7 @@ import mutagen
 SOURCE_DIR = sys.argv[1] if len(sys.argv) > 1 else "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
 CONFIG_FILE = os.path.expanduser(sys.argv[2]) if len(sys.argv) > 2 else os.path.expanduser("~/.config/beets/config.yaml")
 SKIP_LOG = os.path.expanduser("~/Music/beets_catno_16bit_remaining.log")
-CATNO_RE = re.compile(r'([A-Za-z0-9-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
+CATNO_RE = re.compile(r'([A-Za-z0-9.-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
 
 LABEL_NAME_MAP = {
     "BIS": ["BIS", "BIS RECORDS"],
@@ -20,11 +20,12 @@ LABEL_NAME_MAP = {
     "HMM": ["HARMONIA MUNDI", "HMM"],
     "BPHR": ["BERLINER", "BERLINER PHILHARMONIKER", "BPHR"],
     "NAXOS": ["NAXOS"],
+    "CHAN": ["CHANDOS", "CHAN"],
 }
 
 GENERIC_STOP_WORDS = {
-    'flac', 'bit', 'stereo', 'classical', 'music', 'album', 'volume', 'works',
-    'records', 'recording', 'major', 'minor', 'part', 'piano', 'violin',
+    'flac', 'bit', 'stereo', 'classical', 'music', 'album', 'volume', 'works', 
+    'records', 'recording', 'major', 'minor', 'part', 'piano', 'violin', 
     'concerto', 'sonata', 'suite', 'orchestra', 'symphony', 'quartet'
 }
 
@@ -64,7 +65,7 @@ def get_imported_catalog_info():
                     if path:
                         album_path_map[clean_token] = path
 
-                clean_path_title = re.sub(r'\s*\[[^\]]*\]', '', os.path.basename(path))
+                clean_path_title = re.sub(r'\s*\\[[^\\]]*\]', '', os.path.basename(path))
                 clean_path_token = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_path_title).upper())
                 if clean_path_token:
                     imported_tokens.add(clean_path_token)
@@ -80,7 +81,40 @@ def get_imported_catalog_info():
     return imported_tokens, album_path_map
 
 def expand_catno_variants(raw_cat):
-    # 1. BIS releases
+    variants = []
+    
+    # 0. Multi-disc catalog ranges (e.g. BIS1770-72, BIS587-88, BIS813-14, BIS1313-14, BIS1667-68)
+    m_range = re.match(r'^([A-Za-z]+)(\d+)-(\d+)$', raw_cat, re.IGNORECASE)
+    if m_range:
+        p = m_range.group(1).upper()
+        start_str = m_range.group(2)
+        end_str = m_range.group(3)
+        
+        if len(end_str) < len(start_str):
+            prefix_len = len(start_str) - len(end_str)
+            end_num_val = int(start_str[:prefix_len] + end_str)
+        else:
+            end_num_val = int(end_str)
+        start_num_val = int(start_str)
+        
+        for n in range(start_num_val, end_num_val + 1):
+            n_str = str(n)
+            n_clean = n_str.lstrip('0') or '0'
+            variants.extend([
+                f"{p}-{n_str}", f"{p} {n_str}", f"{p}{n_str}",
+                f"{p}-CD-{n_str}", f"{p}-SACD-{n_str}",
+                f"{p}-{n_clean}", f"{p} {n_clean}", f"{p}{n_clean}"
+            ])
+        variants.extend([
+            f"{p}-{start_str}-{end_str}",
+            f"{p} {start_str}-{end_str}",
+            f"{p}-{start_str}/{end_str}",
+            f"{p} {start_str}/{end_str}",
+            f"{p}{start_str}-{end_str}"
+        ])
+        return list(dict.fromkeys(variants))
+
+    # 1. BIS releases (including sub-volume letters like BIS1806A or leading zeroes like BIS0273)
     m = re.match(r'^(BIS)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m:
         p = m.group(1).upper()
@@ -88,17 +122,19 @@ def expand_catno_variants(raw_cat):
         num_clean = num_raw.lstrip('0') or '0'
         num_padded = num_raw.zfill(4) if len(num_raw) < 4 else num_raw
         suffix = m.group(3)
-        variants = []
+        suffixes = list(dict.fromkeys([suffix, ""])) if suffix else [""]
+        
         for n in dict.fromkeys([num_clean, num_raw, num_padded]):
-            variants.extend([
-                f"{p}-SACD-{n}{suffix}",
-                f"{p}-CD-{n}{suffix}",
-                f"{p}-{n}{suffix}",
-                f"{p} {n}{suffix}",
-                f"{p}{n}{suffix}",
-                f"CD-{n}{suffix}",
-                f"SACD-{n}{suffix}",
-            ])
+            for s in suffixes:
+                variants.extend([
+                    f"{p}-SACD-{n}{s}",
+                    f"{p}-CD-{n}{s}",
+                    f"{p}-{n}{s}",
+                    f"{p} {n}{s}",
+                    f"{p}{n}{s}",
+                    f"CD-{n}{s}",
+                    f"SACD-{n}{s}",
+                ])
         return list(dict.fromkeys(variants))
 
     # 2. Pentatone (PTC) 7-digit releases
@@ -131,15 +167,24 @@ def expand_catno_variants(raw_cat):
     if bp:
         return [f"BPHR {bp.group(2)}", f"BPHR-{bp.group(2)}", f"BPHR{bp.group(2)}", raw_cat]
 
-    # 5. General label prefixes
+    # 5. Naxos 7-digit codes and dotted formats (8553739 or 8.574551)
+    m_naxos_dot = re.match(r'^(8)\.(\d{6})$', raw_cat)
+    if m_naxos_dot:
+        raw_combined = f"{m_naxos_dot.group(1)}{m_naxos_dot.group(2)}"
+        return [raw_cat, raw_combined, f"NAXOS {raw_cat}", f"NAXOS-{raw_cat}"]
+
+    if re.match(r'^8\d{6}$', raw_cat):
+        dotted = f"{raw_cat[0]}.{raw_cat[1:]}"
+        return [dotted, raw_cat, f"NAXOS {dotted}", f"NAXOS-{dotted}"]
+
+    # 6. General label prefixes (Chandos, Hyperion, etc.)
     m2 = re.match(r'^([A-Za-z]+)(\d+)([A-Za-z]*)$', raw_cat)
     if m2:
         p = m2.group(1).upper()
         num_raw = m2.group(2)
         num_clean_val = num_raw.lstrip('0') or '0'
         suffix = m2.group(3) if len(m2.groups()) >= 3 else ""
-        suffixes = list(dict.fromkeys([suffix, ""])) if suffix and suffix.upper() in {"W", "H", "D"} else [suffix]
-        variants = []
+        suffixes = list(dict.fromkeys([suffix, ""])) if suffix else [""]
         for n in dict.fromkeys([num_raw, num_clean_val]):
             for s in suffixes:
                 variants.extend([
@@ -148,10 +193,6 @@ def expand_catno_variants(raw_cat):
                     f"{p}{n}{s}",
                 ])
         return list(dict.fromkeys(variants))
-
-    # 6. Naxos 7-digit codes
-    if re.match(r'^\d{7}$', raw_cat):
-        return [f"{raw_cat[0]}.{raw_cat[1:]}", raw_cat]
 
     return [raw_cat]
 
@@ -195,7 +236,7 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
 
         # Fallback title keyword overlap check (works even when MB API catalog field is empty)
         clean_search_title = clean_text_for_search(clean_title)
-        title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title)
+        title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title) 
                        if len(w) > 3 and w.lower() not in GENERIC_STOP_WORDS]
         if title_words and any(w in rel_title for w in title_words):
             return True
@@ -206,7 +247,7 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
 
 def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     cat_variants = expand_catno_variants(raw_cat)
-    clean_title = re.sub(r'\s*\([^)]*\)\s*$', '', folder_name).strip()
+    clean_title = re.sub(r'\s*\\([^)]*\\)\s*$', '', folder_name).strip()
 
     cat_queries = [f'catno:"{c}"' for c in cat_variants]
     lucene_q = " OR ".join(cat_queries)
@@ -288,7 +329,7 @@ def stage_and_unify_album(src_folder, folder_name, stage_dir):
         shutil.rmtree(stage_dir)
     os.makedirs(stage_dir, exist_ok=True)
 
-    clean_title = re.sub(r'\s*\([^)]*\)\s*$', '', folder_name).strip()
+    clean_title = re.sub(r'\s*\\([^)]*\\)\s*$', '', folder_name).strip()
     exts = {'.flac', '.m4a', '.aac', '.dsf', '.dff', '.mp3', '.alac', '.wav', '.jpg', '.jpeg', '.png', '.pdf'}
     count = 0
     for root, dirs, files in os.walk(src_folder):
@@ -368,11 +409,9 @@ def main():
         norm_cat = re.sub(r'[^A-Z0-9]', '', raw_cat.upper())
         digits = re.sub(r'^[A-Z]+', '', norm_cat).lstrip('0')
 
-        # Clean folder title for title-based instant bypass
-        clean_folder_title = re.sub(r'\s*\([^)]*\)\s*$', '', name).strip()
+        clean_folder_title = re.sub(r'\s*\\([^)]*\\)\s*$', '', name).strip()
         norm_folder_title = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_folder_title).upper())
 
-        # Instant Bypass: Check catalog token, numeric digits, OR normalized album title
         if norm_cat in imported_tokens or (digits and digits in imported_tokens) or (norm_folder_title and norm_folder_title in imported_tokens):
             skipped_count += 1
             continue
