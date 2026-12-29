@@ -34,18 +34,22 @@ def expand_catno_variants(raw_cat):
         p = m.group(1).upper()
         num_raw = m.group(2)
         num_clean = num_raw.lstrip('0') or '0'
+        num_padded = num_raw.zfill(4) if len(num_raw) < 4 else num_raw
         suffix = m.group(3)
         variants = []
-        for n in dict.fromkeys([num_clean, num_raw]):
+        for n in dict.fromkeys([num_clean, num_raw, num_padded]):
             variants.extend([
+                f"CD-{n}{suffix}",
+                f"SACD-{n}{suffix}",
                 f"{p}-SACD-{n}{suffix}",
                 f"{p}-CD-{n}{suffix}",
                 f"{p}-LP-{n}{suffix}",
                 f"{p}-{n}{suffix}",
                 f"{p} {n}{suffix}",
                 f"{p}{n}{suffix}",
+                f"{n}{suffix}",
             ])
-        return variants
+        return list(dict.fromkeys(variants))
 
     # 2. Harmonia Mundi digital
     hm = re.match(r'^(90\d{4})(\d{2})?DI$', raw_cat, re.IGNORECASE)
@@ -65,9 +69,8 @@ def expand_catno_variants(raw_cat):
     if m2:
         p = m2.group(1).upper()
         num_raw = m2.group(2)
-        num_clean = m2.group(3) if len(m2.groups()) > 2 else ""
         num_clean_val = num_raw.lstrip('0') or '0'
-        suffix = m2.group(3)
+        suffix = m2.group(3) if len(m2.groups()) > 2 else ""
         suffixes = list(dict.fromkeys([suffix, ""])) if suffix.upper() in {"W", "H", "D"} else [suffix]
         variants = []
         for n in dict.fromkeys([num_raw, num_clean_val]):
@@ -76,6 +79,7 @@ def expand_catno_variants(raw_cat):
                     f"{p}-{n}{s}",
                     f"{p} {n}{s}",
                     f"{p}{n}{s}",
+                    f"{n}{s}",
                 ])
         return list(dict.fromkeys(variants))
 
@@ -92,57 +96,102 @@ def get_cat_from_release(r, fallback):
         return label_info[0].get("catalog-number", fallback) or fallback
     return fallback
 
-def find_mb_release_id(cat_variants, track_count, tolerance=2):
-    terms = [f'catno:"{c}"' for c in cat_variants] + [f'catno:{c}' for c in cat_variants if '-' not in c and ' ' not in c]
+def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
+    cat_variants = expand_catno_variants(raw_cat)
+    clean_title = re.sub(r'\s*\([^)]*\)\s*$', '', folder_name).strip()
+
+    # Extract numeric portions for wildcard queries
+    nums = set()
+    for v in cat_variants:
+        m = re.search(r'\d+', v)
+        if m:
+            nums.add(m.group(0))
+            nums.add(m.group(0).lstrip('0'))
+
+    # Strategy 1: Catalog search
+    terms = []
+    for c in cat_variants:
+        terms.append(f'catno:"{c}"')
+        if '-' not in c and ' ' not in c:
+            terms.append(f'catno:{c}')
+
+    for n in nums:
+        if n and len(n) >= 3:
+            terms.append(f'catno:{n}')
+            terms.append(f'catno:*{n}*')
+
     lucene_q = " OR ".join(list(dict.fromkeys(terms)))
+
+    releases = []
     try:
         res = musicbrainzngs.search_releases(query=lucene_q, limit=25)
         releases = res.get("release-list", [])
-        if not releases:
-            return None, None
+    except Exception as e:
+        print(f" [MB API catalog query warning]: {e}")
 
-        # Pass 1: Exact track count match
-        for r in releases:
-            mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-            if mb_count == track_count:
-                cat_found = get_cat_from_release(r, cat_variants[0])
-                return r["id"], cat_found
+    # Strategy 2: Fallback to Album Title + Catalog query if catalog query returned 0 results
+    if not releases and clean_title:
+        title_q = f'release:"{clean_title}"'
+        if nums:
+            num_or = " OR ".join(f'catno:{n}' for n in nums if len(n) >= 3)
+            title_q = f'release:"{clean_title}" AND ({num_or})'
+        try:
+            res = musicbrainzngs.search_releases(query=title_q, limit=25)
+            releases = res.get("release-list", [])
+        except Exception as e:
+            print(f" [MB API title query warning]: {e}")
 
-        # Pass 2: Sum tracks across multi-disc media
-        for r in releases:
-            media_total = sum(int(m.get("track-count", 0)) for m in r.get("medium-list", []))
-            if media_total == track_count:
-                cat_found = get_cat_from_release(r, cat_variants[0])
-                print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
-                return r["id"], cat_found
+    # Strategy 3: Pure Title query fallback
+    if not releases and clean_title:
+        try:
+            res = musicbrainzngs.search_releases(query=f'release:"{clean_title}"', limit=25)
+            releases = res.get("release-list", [])
+        except Exception as e:
+            print(f" [MB API pure title query warning]: {e}")
 
-        # Pass 3: Tolerant match (within ±tolerance tracks)
-        for r in releases:
-            mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-            if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
-                cat_found = get_cat_from_release(r, cat_variants[0])
-                print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
-                return r["id"], cat_found
+    if not releases:
+        return None, None
 
-        # Pass 4: Single-result fallback
-        if len(releases) == 1:
-            r = releases[0]
+    # Pass 1: Exact track count match
+    for r in releases:
+        mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
+        if mb_count == track_count:
             cat_found = get_cat_from_release(r, cat_variants[0])
-            print(f"   [Single Result Fallback]: Accepting MBID {r['id']} for {cat_found}")
             return r["id"], cat_found
 
-        # Pass 5: Catalog Match Fallback for eClassical movement splits
-        # If catalog search returned matching releases, accept the first matching release
-        r = releases[0]
-        cat_found = get_cat_from_release(r, cat_variants[0])
+    # Pass 2: Sum tracks across multi-disc media
+    for r in releases:
+        media_total = sum(int(m.get("track-count", 0)) for m in r.get("medium-list", []))
+        if media_total == track_count:
+            cat_found = get_cat_from_release(r, cat_variants[0])
+            print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
+            return r["id"], cat_found
+
+    # Pass 3: Tolerant match (within ±tolerance tracks)
+    for r in releases:
         mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-        print(f"   [Catalog Match Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
-        return r["id"], cat_found
+        if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
+            cat_found = get_cat_from_release(r, cat_variants[0])
+            print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
+            return r["id"], cat_found
 
-    except Exception as e:
-        print(f" [MB API warning]: {e}")
+    # Pass 4: Catalog Match Fallback for eClassical movement splits
+    for r in releases:
+        cat_found = get_cat_from_release(r, "")
+        clean_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
+        for v in cat_variants:
+            clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
+            if clean_v and (clean_v in clean_found or clean_found in clean_v):
+                mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
+                print(f"   [Catalog Match Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
+                return r["id"], cat_found
 
-    return None, None
+    # Pass 5: Single/First result fallback
+    r = releases[0]
+    cat_found = get_cat_from_release(r, cat_variants[0])
+    mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
+    print(f"   [Single Result Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
+    return r["id"], cat_found
 
 def stage_and_unify_album(src_folder, folder_name):
     if os.path.exists(STAGE_DIR):
@@ -159,7 +208,9 @@ def stage_and_unify_album(src_folder, folder_name):
             ext = os.path.splitext(f)[1].lower()
             if ext in exts:
                 src_path = os.path.join(root, f)
-                dst_path = os.path.join(STAGE_DIR, f)
+                rel_path = os.path.relpath(src_path, src_folder)
+                dst_path = os.path.join(STAGE_DIR, rel_path)
+                os.makedirs(os.path.dirname(dst_path), exist_ok=True)
                 shutil.copyfile(src_path, dst_path)
                 if ext not in {'.jpg', '.jpeg', '.png', '.pdf'}:
                     audio = mutagen.File(dst_path, easy=True)
@@ -188,10 +239,11 @@ def copy_booklets_and_extra_art(src_folder, matched_cat):
                     ext = os.path.splitext(f)[1].lower()
                     if ext in {'.pdf', '.jpg', '.jpeg', '.png'}:
                         src_file = os.path.join(root, f)
-                        dst_file = os.path.join(dest_album_dir, f)
+                        rel_file = os.path.relpath(src_file, src_folder)
+                        dst_file = os.path.join(dest_album_dir, os.path.basename(rel_file))
                         if not os.path.exists(dst_file):
                             shutil.copyfile(src_file, dst_file)
-                            print(f"   [Booklet/Art Copied]: {f} -> {os.path.basename(dest_album_dir)}")
+                            print(f"   [Booklet/Art Copied]: {os.path.basename(rel_file)} -> {os.path.basename(dest_album_dir)}")
     except Exception as e:
         print(f"   [Booklet Copy Warning]: {e}")
 
@@ -226,9 +278,8 @@ def main():
         if track_count == 0:
             continue
 
-        variants = expand_catno_variants(raw_cat)
-        print(f"Checking: {name} ({track_count} tracks) -> {variants}")
-        mbid, matched_cat = find_mb_release_id(variants, track_count)
+        print(f"Checking: {name} ({track_count} tracks)")
+        mbid, matched_cat = find_mb_release_id(raw_cat, name, track_count)
 
         if mbid:
             print(f" -> Found MBID {mbid} via {matched_cat}! Staging & importing...")
@@ -240,14 +291,17 @@ def main():
                 "--set", "import.duplicate_action=overwrite",
                 "--set", "match.distance_weights.missing_tracks=0.0",
                 "--set", "match.distance_weights.unmatched_tracks=0.0",
+                "--set", "match.distance_weights.tracks=0.0",
+                "--set", "match.distance_weights.track_length=0.0",
                 "--set", "match.distance_weights.albumartist=0.0",
                 "--set", "match.distance_weights.album=0.1",
                 "--search-id", mbid,
                 "-l", SKIP_LOG, STAGE_DIR
             ])
             time.sleep(1.5)
-            # Copy booklets and extra artwork directly to destination album directory
             copy_booklets_and_extra_art(folder, matched_cat)
+            if os.path.exists(STAGE_DIR):
+                shutil.rmtree(STAGE_DIR)
         else:
             print(f" -> No track-count MusicBrainz match for {raw_cat}")
             if os.path.exists(STAGE_DIR):
