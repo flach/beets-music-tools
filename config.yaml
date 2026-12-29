@@ -1,0 +1,60 @@
+directory: /Volumes/Music/Stereo_Tagged
+library: ~/Music/beets_stereo.db
+asciify_paths: yes
+
+import:
+  copy: yes
+  write: yes
+  timid: no
+  incremental: yes
+  incremental_skip_later: yes
+  group_albums: no
+  languages: en
+
+plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hook
+
+hook:
+  hooks:
+    - event: item_copied
+      command: sh -c 'src_dir=$(dirname "{source}"); dst_dir=$(dirname "{destination}"); find "$src_dir" -maxdepth 2 -type f \( -iname "*.pdf" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \) -exec cp -n {} "$dst_dir/" \;'
+
+chroma:
+  auto: no
+
+musicbrainz:
+  extra_tags: [year, catalognum, country, media, label]
+
+match:
+  strong_rec_thresh: 0.40
+  rec_gap_thresh: 0.15
+  weights:
+    source: 2.0
+    artist: 0.3
+    album: 0.5
+    media: 1.0
+    mediums: 1.0
+    year: 0.1
+    country: 0.1
+    label: 2.5
+    catalognum: 3.0
+    albumdisambig: 0.5
+    tracks: 4.0
+    track_title: 0.5
+    track_artist: 0.3
+    track_length: 4.0
+    missing_tracks: 0.1
+    unmatched_tracks: 0.6
+  track_length_grace: 10
+  track_length_max: 30
+
+item_fields:
+  disc_prefix: u'%02i-' % (disc) if disctotal > 1 else u''
+
+paths:
+  default: %left{$albumartist,60}/%left{$album,60} [$year] [$catalognum]/$track - %left{$title,80}
+  singleton: Non-Album/%left{$artist,60}/$track - %left{$title,80}
+  comp: Compilations/%left{$album,60} [$year] [$catalognum]/$track - %left{$title,80}
+
+embedart:
+  auto: yes
+  maxwidth: 1500
