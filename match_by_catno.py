@@ -192,7 +192,8 @@ def main():
             time.sleep(1.5)
             subprocess.run([
                 "beet", "-c", CONFIG_FILE, "import", "-q", "--noincremental",
-                "--set", "match.strong_rec_thresh=0.30",
+                "--set", "match.strong_rec_thresh=1.00",
+                "--set", "import.duplicate_action=overwrite",
                 "--set", "match.distance_weights.missing_tracks=0.0",
                 "--set", "match.distance_weights.unmatched_tracks=0.0",
                 "--set", "match.distance_weights.albumartist=0.0",
