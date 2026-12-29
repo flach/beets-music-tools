@@ -7,8 +7,9 @@ import:
   copy: yes
   write: yes
   timid: no
-  incremental: yes
-  incremental_skip_later: yes
+  incremental: no          # Disabled so staging folders are never skipped
+  duplicate_action: remove # Automatically replaces existing db records instead of skipping
+  quiet_fallback: skip
   group_albums: no
   languages: en
 
@@ -16,7 +17,7 @@ plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hoo
 
 hook:
   hooks:
-    - event: album_imported   # Valid beets event name for album-level import hooks
+    - event: album_imported
       command: sh -c 'dst_dir="{album.path}"; find . -maxdepth 2 -type f \( -iname "*.pdf" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \) -exec cp -n {} "$dst_dir/" \;'
 
 chroma:
@@ -26,12 +27,12 @@ musicbrainz:
   extra_tags: [year, catalognum, country, media, label]
 
 match:
-  strong_rec_thresh: 0.40
+  strong_rec_thresh: 0.99   # Accepts MBID matches up to 99% distance
   rec_gap_thresh: 0.15
   weights:
     source: 2.0
-    artist: 0.3
-    album: 0.5
+    artist: 0.0
+    album: 0.1
     media: 1.0
     mediums: 1.0
     year: 0.1
@@ -39,12 +40,12 @@ match:
     label: 2.5
     catalognum: 3.0
     albumdisambig: 0.5
-    tracks: 4.0
+    tracks: 0.0
     track_title: 0.5
-    track_artist: 0.3
-    track_length: 4.0
-    missing_tracks: 0.1
-    unmatched_tracks: 0.6
+    track_artist: 0.0
+    track_length: 0.0
+    missing_tracks: 0.0
+    unmatched_tracks: 0.0
   track_length_grace: 10
   track_length_max: 30
 
