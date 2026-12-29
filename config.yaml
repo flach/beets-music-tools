@@ -24,10 +24,10 @@ chroma:
   auto: no
 
 musicbrainz:
-  extra_tags: [year, catalognum, country, media, label]
+  extra_tags: [year, catalognum, label, country]
 
 match:
-  strong_rec_thresh: 0.50   # Rejects matches below 50% score (prevents 27.5% false matches)
+  strong_rec_thresh: 0.50   # Rejects matches below 50% score (prevents false matches)
   rec_gap_thresh: 0.15
   weights:
     source: 2.0
@@ -48,9 +48,6 @@ match:
     unmatched_tracks: 0.0
   track_length_grace: 10
   track_length_max: 30
-
-item_fields:
-  disc_prefix: u'%02i-' % (disc) if disctotal > 1 else u''
 
 paths:
   default: %left{$albumartist,60}/%left{$album,60} [$year] [$catalognum]/$track - %left{$title,80}
