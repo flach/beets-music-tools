@@ -81,11 +81,11 @@ def expand_catno_variants(raw_cat):
             variants.extend([
                 f"{p}-SACD-{n}{suffix}",
                 f"{p}-CD-{n}{suffix}",
-                f"CD-{n}{suffix}",
-                f"SACD-{n}{suffix}",
                 f"{p}-{n}{suffix}",
                 f"{p} {n}{suffix}",
                 f"{p}{n}{suffix}",
+                f"CD-{n}{suffix}",
+                f"SACD-{n}{suffix}",
             ])
         return list(dict.fromkeys(variants))
 
@@ -115,7 +115,7 @@ def expand_catno_variants(raw_cat):
         return [f"HMM {base}", f"HMC {base}", f"HMM-{base}", f"HMC-{base}"]
 
     # 4. Berliner Philharmoniker
-    bp = re.match(r'^(BPHR)(\\d{6})\\d$', raw_cat, re.IGNORECASE)
+    bp = re.match(r'^(BPHR)(\d{6})\d$', raw_cat, re.IGNORECASE)
     if bp:
         return [f"BPHR {bp.group(2)}", f"BPHR-{bp.group(2)}", f"BPHR{bp.group(2)}", raw_cat]
 
@@ -174,15 +174,15 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
 
             allowed_labels = LABEL_NAME_MAP.get(prefix, [prefix])
             label_match = any(l in label_name.upper() for l in allowed_labels)
-            cat_match = (prefix in clean_cat_found) or any(re.sub(r'[^A-Z0-9]', '', v.upper()) in clean_cat_found for v in cat_variants if len(v) >= 4)
+
+            # Prefix must be in candidate catalog number, or label must match
+            prefix_cat_match = (prefix in clean_cat_found)
             num_match = (num in clean_cat_found)
 
-            if (label_match or cat_match) and num_match:
-                return True
-            if label_match and num_match:
+            if num_match and (label_match or prefix_cat_match):
                 return True
 
-        # Fallback keyword overlap check
+        # Fallback title keyword overlap check
         clean_search_title = clean_text_for_search(clean_title)
         title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
         if title_words and any(w in rel_title for w in title_words):
@@ -196,7 +196,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     cat_variants = expand_catno_variants(raw_cat)
     clean_title = re.sub(r'\s*\([^)]*\)\s*$', '', folder_name).strip()
 
-    # Strategy 1: Catalog search
     cat_queries = [f'catno:"{c}"' for c in cat_variants]
     lucene_q = " OR ".join(cat_queries)
 
@@ -207,7 +206,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     except Exception as e:
         print(f" [MB API catalog query warning]: {e}")
 
-    # Strategy 2: Clean Title + Catalog number fallback
     if not releases and clean_title:
         search_title = clean_text_for_search(clean_title)
         num_m = re.search(r'\d+', raw_cat)
@@ -219,7 +217,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
         except Exception as e:
             print(f" [MB API title query warning]: {e}")
 
-    # Strategy 3: Pure Clean Title search
     if not releases and clean_title:
         search_title = clean_text_for_search(clean_title)
         try:
@@ -393,7 +390,7 @@ def main():
                 print(f" -> No valid MusicBrainz match for {raw_cat}")
                 if os.path.exists(stage_dir):
                     shutil.rmtree(stage_dir)
-        except Exception as e:
+        except Exception as e):
             print(f" -> Error processing {name}: {e}")
             if os.path.exists(stage_dir):
                 shutil.rmtree(stage_dir)
