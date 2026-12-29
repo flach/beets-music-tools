@@ -11,7 +11,7 @@ SOURCE_DIR = sys.argv[1] if len(sys.argv) > 1 else "/Volumes/Music/Stereo/Classi
 CONFIG_FILE = os.path.expanduser(sys.argv[2]) if len(sys.argv) > 2 else os.path.expanduser("~/.config/beets/config.yaml")
 SKIP_LOG = os.path.expanduser("~/Music/beets_catno_16bit_remaining.log")
 STAGE_DIR = "/Volumes/Music/.beets_stage"
-CATNO_RE = re.compile(r'(([A-Za-z0-9-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
+CATNO_RE = re.compile(r'([A-Za-z0-9-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
 
 musicbrainzngs.set_useragent("ClassicalLibraryTagger", "1.0", "https://musicbrainz.org")
 
@@ -192,7 +192,9 @@ def main():
             time.sleep(1.5)
             subprocess.run([
                 "beet", "-c", CONFIG_FILE, "import", "-q", "--noincremental",
-                "--set", "match.strong_rec_thresh=0.95",
+                "--set", "match.strong_rec_thresh=0.30",
+                "--set", "match.distance_weights.missing_tracks=0.0",
+                "--set", "match.distance_weights.unmatched_tracks=0.0",
                 "--set", "match.distance_weights.albumartist=0.0",
                 "--set", "match.distance_weights.album=0.1",
                 "--search-id", mbid,
