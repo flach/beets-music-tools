@@ -10,7 +10,6 @@ import mutagen
 SOURCE_DIR = sys.argv[1] if len(sys.argv) > 1 else "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
 CONFIG_FILE = os.path.expanduser(sys.argv[2]) if len(sys.argv) > 2 else os.path.expanduser("~/.config/beets/config.yaml")
 SKIP_LOG = os.path.expanduser("~/Music/beets_catno_16bit_remaining.log")
-STAGE_DIR = "/Volumes/Music/.beets_stage"
 CATNO_RE = re.compile(r'([A-Za-z0-9-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
 
 musicbrainzngs.set_useragent("ClassicalLibraryTagger", "1.0", "https://musicbrainz.org")
@@ -193,10 +192,10 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     print(f"   [Single Result Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
     return r["id"], cat_found
 
-def stage_and_unify_album(src_folder, folder_name):
-    if os.path.exists(STAGE_DIR):
-        shutil.rmtree(STAGE_DIR)
-    os.makedirs(STAGE_DIR, exist_ok=True)
+def stage_and_unify_album(src_folder, folder_name, stage_dir):
+    if os.path.exists(stage_dir):
+        shutil.rmtree(stage_dir)
+    os.makedirs(stage_dir, exist_ok=True)
 
     clean_title = re.sub(r'\s*\([^)]*\)\s*$', '', folder_name).strip()
     exts = {'.flac', '.m4a', '.aac', '.dsf', '.dff', '.mp3', '.alac', '.wav', '.jpg', '.jpeg', '.png', '.pdf'}
@@ -209,7 +208,7 @@ def stage_and_unify_album(src_folder, folder_name):
             if ext in exts:
                 src_path = os.path.join(root, f)
                 rel_path = os.path.relpath(src_path, src_folder)
-                dst_path = os.path.join(STAGE_DIR, rel_path)
+                dst_path = os.path.join(stage_dir, rel_path)
                 os.makedirs(os.path.dirname(dst_path), exist_ok=True)
                 shutil.copyfile(src_path, dst_path)
                 if ext not in {'.jpg', '.jpeg', '.png', '.pdf'}:
@@ -278,34 +277,28 @@ def main():
         if track_count == 0:
             continue
 
+        stage_dir = f"/Volumes/Music/.beets_stage_{norm_cat}"
+
         print(f"Checking: {name} ({track_count} tracks)")
         mbid, matched_cat = find_mb_release_id(raw_cat, name, track_count)
 
         if mbid:
             print(f" -> Found MBID {mbid} via {matched_cat}! Staging & importing...")
-            stage_and_unify_album(folder, name)
-            time.sleep(1.5)
+            stage_and_unify_album(folder, name, stage_dir)
+            time.sleep(1.0)
             subprocess.run([
-                "beet", "-c", CONFIG_FILE, "import", "-q", "--noincremental",
-                "--set", "match.strong_rec_thresh=1.00",
-                "--set", "import.duplicate_action=overwrite",
-                "--set", "match.distance_weights.missing_tracks=0.0",
-                "--set", "match.distance_weights.unmatched_tracks=0.0",
-                "--set", "match.distance_weights.tracks=0.0",
-                "--set", "match.distance_weights.track_length=0.0",
-                "--set", "match.distance_weights.albumartist=0.0",
-                "--set", "match.distance_weights.album=0.1",
+                "beet", "-c", CONFIG_FILE, "import", "-q",
                 "--search-id", mbid,
-                "-l", SKIP_LOG, STAGE_DIR
+                "-l", SKIP_LOG, stage_dir
             ])
-            time.sleep(1.5)
+            time.sleep(1.0)
             copy_booklets_and_extra_art(folder, matched_cat)
-            if os.path.exists(STAGE_DIR):
-                shutil.rmtree(STAGE_DIR)
+            if os.path.exists(stage_dir):
+                shutil.rmtree(stage_dir)
         else:
             print(f" -> No track-count MusicBrainz match for {raw_cat}")
-            if os.path.exists(STAGE_DIR):
-                shutil.rmtree(STAGE_DIR)
+            if os.path.exists(stage_dir):
+                shutil.rmtree(stage_dir)
 
 if __name__ == "__main__":
     main()
