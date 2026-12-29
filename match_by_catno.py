@@ -22,6 +22,12 @@ LABEL_NAME_MAP = {
     "NAXOS": ["NAXOS"],
 }
 
+GENERIC_STOP_WORDS = {
+    'flac', 'bit', 'stereo', 'classical', 'music', 'album', 'volume', 'works',
+    'records', 'recording', 'major', 'minor', 'part', 'piano', 'violin',
+    'concerto', 'sonata', 'suite', 'orchestra', 'symphony', 'quartet'
+}
+
 musicbrainzngs.set_useragent("ClassicalLibraryTagger", "1.0", "https://musicbrainz.org")
 
 def clean_text_for_search(text):
@@ -34,7 +40,10 @@ def clean_text_for_search(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 def get_imported_catalog_info():
-    """Scans beets library for already-imported albums and maps catalog/album tokens."""
+    """
+    Scans beets library for already-imported albums and maps catalog/album tokens.
+    Uses Unicode NFD normalization so 'Königin' -> 'KONIGIN' matching 'Konigin'.
+    """
     imported_tokens = set()
     album_path_map = {}
     try:
@@ -50,12 +59,20 @@ def get_imported_catalog_info():
             album = parts[1] if len(parts) > 1 else ""
             path = parts[2] if len(parts) > 2 else ""
 
+            # Extract clean normalized tokens with NFD unicode decomposition
             for text in (catno, album, os.path.basename(path)):
-                clean = re.sub(r'[^A-Z0-9]', '', text.upper())
-                if clean:
-                    imported_tokens.add(clean)
+                clean_text = clean_text_for_search(text)
+                clean_token = re.sub(r'[^A-Z0-9]', '', clean_text.upper())
+                if clean_token:
+                    imported_tokens.add(clean_token)
                     if path:
-                        album_path_map[clean] = path
+                        album_path_map[clean_token] = path
+
+                # Also extract title without brackets for path
+                clean_path_title = re.sub(r'\s*\[[^\]]*\]', '', os.path.basename(path))
+                clean_path_token = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_path_title).upper())
+                if clean_path_token:
+                    imported_tokens.add(clean_path_token)
 
                 for dig in re.findall(r'\d{3,}', text):
                     imported_tokens.add(dig)
@@ -175,16 +192,17 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
             allowed_labels = LABEL_NAME_MAP.get(prefix, [prefix])
             label_match = any(l in label_name.upper() for l in allowed_labels)
 
-            # Prefix must be in candidate catalog number, or label must match
             prefix_cat_match = (prefix in clean_cat_found)
             num_match = (num in clean_cat_found)
 
             if num_match and (label_match or prefix_cat_match):
                 return True
 
-        # Fallback title keyword overlap check
+            return False
+
         clean_search_title = clean_text_for_search(clean_title)
-        title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
+        title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title)
+                       if len(w) > 3 and w.lower() not in GENERIC_STOP_WORDS]
         if title_words and any(w in rel_title for w in title_words):
             return True
 
@@ -234,14 +252,12 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
             print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) failing label/title checks")
             return None, None
 
-        # Pass 1: Exact track count match
         for r in valid_releases:
             mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
             if mb_count == track_count:
                 _, cat_found = get_release_label_and_cat(r)
                 return r["id"], cat_found or cat_variants[0]
 
-        # Pass 2: Sum tracks across multi-disc media
         for r in valid_releases:
             media_list = r.get("medium-list", []) or []
             media_total = sum(int(m.get("track-count", 0) or 0) for m in media_list if isinstance(m, dict))
@@ -250,7 +266,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
                 print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
                 return r["id"], cat_found or cat_variants[0]
 
-        # Pass 3: Tolerant match (within ±tolerance tracks)
         for r in valid_releases:
             mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
             if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
@@ -258,12 +273,18 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
                 print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
                 return r["id"], cat_found or cat_variants[0]
 
-        # Pass 4: Fallback to first validated candidate
-        r = valid_releases[0]
-        _, cat_found = get_release_label_and_cat(r)
-        mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-        print(f"   [Validated Fallback Match]: Accepting MBID {r['id']} ({r.get('title')}) — local has {track_count} tracks, MB lists {mb_count}")
-        return r["id"], cat_found or cat_variants[0]
+        for r in valid_releases:
+            cat_found = get_release_label_and_cat(r)[1]
+            clean_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
+            for v in cat_variants:
+                clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
+                if clean_v and (clean_v in clean_found or clean_found in clean_v):
+                    mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
+                    print(f"   [Catalog Match Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
+                    return r["id"], cat_found
+
+        print(f"   [Validation Guard]: None of the {len(valid_releases)} candidate(s) matched catalog number or track count")
+        return None, None
     except Exception as e:
         print(f"   [Matching Logic Warning]: {e}")
         return None, None
@@ -353,7 +374,12 @@ def main():
         norm_cat = re.sub(r'[^A-Z0-9]', '', raw_cat.upper())
         digits = re.sub(r'^[A-Z]+', '', norm_cat).lstrip('0')
 
-        if norm_cat in imported_tokens or (digits and digits in imported_tokens):
+        # Clean folder title for title-based instant bypass
+        clean_folder_title = re.sub(r'\s*\([^)]*\)\s*$', '', name).strip()
+        norm_folder_title = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_folder_title).upper())
+
+        # Instant Bypass: Check catalog token, numeric digits, OR normalized album title
+        if norm_cat in imported_tokens or (digits and digits in imported_tokens) or (norm_folder_title and norm_folder_title in imported_tokens):
             skipped_count += 1
             continue
 
@@ -390,7 +416,7 @@ def main():
                 print(f" -> No valid MusicBrainz match for {raw_cat}")
                 if os.path.exists(stage_dir):
                     shutil.rmtree(stage_dir)
-        except Exception as e):
+        except Exception as e:
             print(f" -> Error processing {name}: {e}")
             if os.path.exists(stage_dir):
                 shutil.rmtree(stage_dir)
