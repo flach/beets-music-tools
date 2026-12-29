@@ -87,47 +87,50 @@ def expand_catno_variants(raw_cat):
 
 def get_release_label_and_cat(r):
     """Safely extracts label name and catalog number from MusicBrainz release record."""
-    label_info = r.get("label-info-list")
-    label_name = ""
-    cat_num = ""
-    if label_info and len(label_info) > 0:
-        info = label_info[0]
-        cat_num = info.get("catalog-number", "") or ""
-        label_obj = info.get("label")
-        if label_obj and isinstance(label_obj, dict):
-            label_name = label_obj.get("name", "") or ""
-    return label_name, cat_num
+    try:
+        label_info = r.get("label-info-list")
+        label_name = ""
+        cat_num = ""
+        if isinstance(label_info, (list, tuple)) and len(label_info) > 0:
+            info = label_info[0]
+            if isinstance(info, dict):
+                cat_num = info.get("catalog-number", "") or ""
+                label_obj = info.get("label")
+                if isinstance(label_obj, dict):
+                    label_name = label_obj.get("name", "") or ""
+        return label_name, cat_num
+    except Exception:
+        return "", ""
 
 def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
     """Strictly validates that a MusicBrainz release matches the expected label, catalog number, or title."""
-    label_name, cat_found = get_release_label_and_cat(r)
-    rel_title = (r.get("title") or "").upper()
+    try:
+        label_name, cat_found = get_release_label_and_cat(r)
+        rel_title = (r.get("title") or "").upper()
 
-    clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
-    m_prefix = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
+        clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
+        m_prefix = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
 
-    if m_prefix:
-        prefix = m_prefix.group(1).upper()
-        num = m_prefix.group(2).lstrip('0')
+        if m_prefix:
+            prefix = m_prefix.group(1).upper()
+            num = m_prefix.group(2).lstrip('0')
 
-        # Strict rule for known labels (BIS, PTC, HMC, HMM, BPHR):
-        # Candidate MUST have the target label OR contain prefix/number combination in catalog number
-        if prefix in {"BIS", "PTC", "HMC", "HMM", "BPHR"}:
-            label_match = (prefix in label_name.upper()) or ("BIS" in label_name.upper() if prefix == "BIS" else False)
-            cat_match = (prefix in clean_cat_found) or any(re.sub(r'[^A-Z0-9]', '', v.upper()) in clean_cat_found for v in cat_variants if len(v) >= 4)
-            num_match = (num in clean_cat_found)
+            if prefix in {"BIS", "PTC", "HMC", "HMM", "BPHR"}:
+                label_match = (prefix in label_name.upper()) or ("BIS" in label_name.upper() if prefix == "BIS" else False)
+                cat_match = (prefix in clean_cat_found) or any(re.sub(r'[^A-Z0-9]', '', v.upper()) in clean_cat_found for v in cat_variants if len(v) >= 4)
+                num_match = (num in clean_cat_found)
 
-            if not ((label_match or cat_match) and num_match):
-                return False
+                if not ((label_match or cat_match) and num_match):
+                    return False
+                return True
+
+        title_words = [w.upper() for w in re.findall(r'\w+', clean_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
+        if title_words and any(w in rel_title for w in title_words):
             return True
 
-    # General fallback validation:
-    # Must match label name OR title keyword overlap
-    title_words = [w.upper() for w in re.findall(r'\w+', clean_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
-    if title_words and any(w in rel_title for w in title_words):
-        return True
-
-    return False
+        return False
+    except Exception:
+        return False
 
 def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     cat_variants = expand_catno_variants(raw_cat)
@@ -136,7 +139,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     m_prefix = re.match(r'^([A-Za-z]+)', raw_cat)
     target_prefix = m_prefix.group(1).upper() if m_prefix else ""
 
-    # Build targeted Lucene query
     cat_queries = [f'catno:"{c}"' for c in cat_variants]
     lucene_q = " OR ".join(cat_queries)
     if target_prefix:
@@ -149,7 +151,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     except Exception as e:
         print(f" [MB API targeted query warning]: {e}")
 
-    # Strategy 2: Fallback to Album Title + Catalog query
     if not releases and clean_title:
         title_q = f'release:"{clean_title}"'
         try:
@@ -161,41 +162,45 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     if not releases:
         return None, None
 
-    # Filter candidates strictly to prevent spurious matches
-    valid_releases = [r for r in releases if is_valid_release_candidate(r, raw_cat, clean_title, cat_variants)]
-    if not valid_releases:
-        print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) that did not match label '{target_prefix}' or title")
+    try:
+        valid_releases = [r for r in releases if is_valid_release_candidate(r, raw_cat, clean_title, cat_variants)]
+        if not valid_releases:
+            print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) that did not match label '{target_prefix}' or title")
+            return None, None
+
+        # Pass 1: Exact track count match
+        for r in valid_releases:
+            mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
+            if mb_count == track_count:
+                _, cat_found = get_release_label_and_cat(r)
+                return r["id"], cat_found or cat_variants[0]
+
+        # Pass 2: Sum tracks across multi-disc media
+        for r in valid_releases:
+            media_list = r.get("medium-list", []) or []
+            media_total = sum(int(m.get("track-count", 0) or 0) for m in media_list if isinstance(m, dict))
+            if media_total == track_count:
+                _, cat_found = get_release_label_and_cat(r)
+                print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
+                return r["id"], cat_found or cat_variants[0]
+
+        # Pass 3: Tolerant match (within ±tolerance tracks)
+        for r in valid_releases:
+            mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
+            if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
+                _, cat_found = get_release_label_and_cat(r)
+                print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
+                return r["id"], cat_found or cat_variants[0]
+
+        # Pass 4: Fallback to first validated candidate
+        r = valid_releases[0]
+        _, cat_found = get_release_label_and_cat(r)
+        mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
+        print(f"   [Validated Fallback Match]: Accepting MBID {r['id']} ({r.get('title')}) — local has {track_count} tracks, MB lists {mb_count}")
+        return r["id"], cat_found or cat_variants[0]
+    except Exception as e:
+        print(f"   [Matching Logic Warning]: {e}")
         return None, None
-
-    # Pass 1: Exact track count match
-    for r in valid_releases:
-        mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-        if mb_count == track_count:
-            _, cat_found = get_release_label_and_cat(r)
-            return r["id"], cat_found or cat_variants[0]
-
-    # Pass 2: Sum tracks across multi-disc media
-    for r in valid_releases:
-        media_total = sum(int(m.get("track-count", 0)) for m in r.get("medium-list", []))
-        if media_total == track_count:
-            _, cat_found = get_release_label_and_cat(r)
-            print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
-            return r["id"], cat_found or cat_variants[0]
-
-    # Pass 3: Tolerant match (within ±tolerance tracks)
-    for r in valid_releases:
-        mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-        if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
-            _, cat_found = get_release_label_and_cat(r)
-            print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
-            return r["id"], cat_found or cat_variants[0]
-
-    # Pass 4: Fallback to first validated candidate
-    r = valid_releases[0]
-    _, cat_found = get_release_label_and_cat(r)
-    mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-    print(f"   [Validated Fallback Match]: Accepting MBID {r['id']} ({r.get('title')}) — local has {track_count} tracks, MB lists {mb_count}")
-    return r["id"], cat_found or cat_variants[0]
 
 def stage_and_unify_album(src_folder, folder_name, stage_dir):
     if os.path.exists(stage_dir):
@@ -228,13 +233,18 @@ def stage_and_unify_album(src_folder, folder_name, stage_dir):
 def copy_booklets_and_extra_art(src_folder, matched_cat):
     """Copies all PDF booklets and image files directly to the beets library album folder."""
     try:
+        if not matched_cat:
+            return
         out = subprocess.check_output(
             ["beet", "-c", CONFIG_FILE, "list", "-a", "-f", "$path", f"catalognum:{matched_cat}"],
             text=True
         ).strip()
         if not out:
             return
-        dest_album_dir = out.splitlines()[-1]
+        lines = out.splitlines()
+        if not lines:
+            return
+        dest_album_dir = lines[-1]
         if os.path.exists(dest_album_dir) and os.path.isdir(dest_album_dir):
             for root, dirs, files in os.walk(src_folder):
                 for f in files:
@@ -285,26 +295,30 @@ def main():
         stage_dir = f"/Volumes/Music/.beets_stage_{norm_cat}"
 
         print(f"Checking: {name} ({track_count} tracks)")
-        mbid, matched_cat = find_mb_release_id(raw_cat, name, track_count)
+        try:
+            mbid, matched_cat = find_mb_release_id(raw_cat, name, track_count)
 
-        if mbid:
-            print(f" -> Found MBID {mbid} via {matched_cat}! Staging & importing...")
-            stage_and_unify_album(folder, name, stage_dir)
-            time.sleep(1.0)
-            subprocess.run([
-                "beet", "-c", CONFIG_FILE, "import", "-q",
-                "--search-id", mbid,
-                "-l", SKIP_LOG, stage_dir
-            ])
-            time.sleep(1.0)
-            copy_booklets_and_extra_art(folder, matched_cat)
-            if os.path.exists(stage_dir):
-                shutil.rmtree(stage_dir)
-        else:
-            print(f" -> No valid MusicBrainz match for {raw_cat}")
+            if mbid:
+                print(f" -> Found MBID {mbid} via {matched_cat}! Staging & importing...")
+                stage_and_unify_album(folder, name, stage_dir)
+                time.sleep(1.0)
+                subprocess.run([
+                    "beet", "-c", CONFIG_FILE, "import", "-q",
+                    "--search-id", mbid,
+                    "-l", SKIP_LOG, stage_dir
+                ])
+                time.sleep(1.0)
+                copy_booklets_and_extra_art(folder, matched_cat)
+                if os.path.exists(stage_dir):
+                    shutil.rmtree(stage_dir)
+            else:
+                print(f" -> No valid MusicBrainz match for {raw_cat}")
+                if os.path.exists(stage_dir):
+                    shutil.rmtree(stage_dir)
+        except Exception as e:
+            print(f" -> Error processing {name}: {e}")
             if os.path.exists(stage_dir):
                 shutil.rmtree(stage_dir)
 
 if __name__ == "__main__":
     main()
-
