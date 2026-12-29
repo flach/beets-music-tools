@@ -14,17 +14,45 @@ CATNO_RE = re.compile(r'([A-Za-z0-9-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit
 
 musicbrainzngs.set_useragent("ClassicalLibraryTagger", "1.0", "https://musicbrainz.org")
 
-def get_imported_catnos():
+def get_imported_catalog_info():
+    """
+    Scans beets library for already-imported albums.
+    Returns:
+      - imported_tokens: set of all normalized catalog strings, album names, and numeric IDs
+      - album_path_map: dict mapping normalized catalog tokens / digits -> destination folder path
+    """
+    imported_tokens = set()
+    album_path_map = {}
     try:
-        out = subprocess.check_output(["beet", "-c", CONFIG_FILE, "list", "-a", "-f", "$catalognum"], text=True)
-        imported = set()
+        out = subprocess.check_output(
+            ["beet", "-c", CONFIG_FILE, "list", "-a", "-f", "$catalognum\t$album\t$path"],
+            text=True
+        )
         for line in out.splitlines():
-            clean = re.sub(r'[^A-Z0-9]', '', line.strip().upper())
-            if clean:
-                imported.add(clean)
-        return imported
-    except Exception:
-        return set()
+            parts = line.strip().split('\t')
+            if not parts:
+                continue
+            catno = parts[0] if len(parts) > 0 else ""
+            album = parts[1] if len(parts) > 1 else ""
+            path = parts[2] if len(parts) > 2 else ""
+
+            for text in (catno, album, os.path.basename(path)):
+                clean = re.sub(r'[^A-Z0-9]', '', text.upper())
+                if clean:
+                    imported_tokens.add(clean)
+                    if path:
+                        album_path_map[clean] = path
+
+                for dig in re.findall(r'\d{3,}', text):
+                    imported_tokens.add(dig)
+                    imported_tokens.add(dig.lstrip('0'))
+                    if path:
+                        album_path_map[dig] = path
+                        album_path_map[dig.lstrip('0')] = path
+
+    except Exception as e:
+        print(f"Warning loading beets library info: {e}")
+    return imported_tokens, album_path_map
 
 def expand_catno_variants(raw_cat):
     # 1. BIS releases
@@ -94,10 +122,10 @@ def get_release_label_and_cat(r):
         if isinstance(label_info, (list, tuple)) and len(label_info) > 0:
             info = label_info[0]
             if isinstance(info, dict):
-                cat_num = info.get("catalog-number", "") or ""
+                cat_num = str(info.get("catalog-number", "") or "")
                 label_obj = info.get("label")
                 if isinstance(label_obj, dict):
-                    label_name = label_obj.get("name", "") or ""
+                    label_name = str(label_obj.get("name", "") or "")
         return label_name, cat_num
     except Exception:
         return "", ""
@@ -106,7 +134,7 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
     """Strictly validates that a MusicBrainz release matches the expected label, catalog number, or title."""
     try:
         label_name, cat_found = get_release_label_and_cat(r)
-        rel_title = (r.get("title") or "").upper()
+        rel_title = str(r.get("title") or "").upper()
 
         clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
         m_prefix = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
@@ -230,22 +258,24 @@ def stage_and_unify_album(src_folder, folder_name, stage_dir):
                     count += 1
     return count
 
-def copy_booklets_and_extra_art(src_folder, matched_cat):
+def copy_booklets_and_extra_art(src_folder, matched_cat, album_path_map):
     """Copies all PDF booklets and image files directly to the beets library album folder."""
     try:
-        if not matched_cat:
-            return
-        out = subprocess.check_output(
-            ["beet", "-c", CONFIG_FILE, "list", "-a", "-f", "$path", f"catalognum:{matched_cat}"],
-            text=True
-        ).strip()
-        if not out:
-            return
-        lines = out.splitlines()
-        if not lines:
-            return
-        dest_album_dir = lines[-1]
-        if os.path.exists(dest_album_dir) and os.path.isdir(dest_album_dir):
+        norm_cat = re.sub(r'[^A-Z0-9]', '', matched_cat.upper())
+        digits = re.sub(r'^[A-Z]+', '', norm_cat).lstrip('0')
+
+        dest_album_dir = album_path_map.get(norm_cat) or album_path_map.get(digits)
+        if not dest_album_dir:
+            out = subprocess.check_output(
+                ["beet", "-c", CONFIG_FILE, "list", "-a", "-f", "$path", f"catalognum:{matched_cat}"],
+                text=True
+            ).strip()
+            if out:
+                lines = out.splitlines()
+                if lines:
+                    dest_album_dir = lines[-1]
+
+        if dest_album_dir and os.path.exists(dest_album_dir) and os.path.isdir(dest_album_dir):
             for root, dirs, files in os.walk(src_folder):
                 for f in files:
                     if f.startswith('.'):
@@ -262,8 +292,8 @@ def copy_booklets_and_extra_art(src_folder, matched_cat):
         print(f"   [Booklet Copy Warning]: {e}")
 
 def main():
-    already_imported = get_imported_catnos()
-    print(f"Loaded {len(already_imported)} already-imported catalog tokens from {CONFIG_FILE}.")
+    imported_tokens, album_path_map = get_imported_catalog_info()
+    print(f"Loaded {len(imported_tokens)} already-imported catalog/album tokens from {CONFIG_FILE}.")
 
     folders = sorted(
         os.path.join(SOURCE_DIR, d)
@@ -271,6 +301,9 @@ def main():
         if os.path.isdir(os.path.join(SOURCE_DIR, d)) and not d.startswith('.')
     )
     print(f"Scanning {len(folders)} folders in {SOURCE_DIR}...\n")
+
+    skipped_count = 0
+    processed_count = 0
 
     for folder in folders:
         name = os.path.basename(folder)
@@ -280,7 +313,11 @@ def main():
 
         raw_cat = m.group(1)
         norm_cat = re.sub(r'[^A-Z0-9]', '', raw_cat.upper())
-        if norm_cat in already_imported:
+        digits = re.sub(r'^[A-Z]+', '', norm_cat).lstrip('0')
+
+        # Fast Instant Bypass: Skip if catalog token or digits exist in library
+        if norm_cat in imported_tokens or (digits and digits in imported_tokens):
+            skipped_count += 1
             continue
 
         exts = {'.flac', '.m4a', '.aac', '.dsf', '.dff', '.mp3', '.alac', '.wav'}
@@ -293,8 +330,9 @@ def main():
             continue
 
         stage_dir = f"/Volumes/Music/.beets_stage_{norm_cat}"
+        processed_count += 1
 
-        print(f"Checking: {name} ({track_count} tracks)")
+        print(f"Checking [{processed_count}]: {name} ({track_count} tracks)")
         try:
             mbid, matched_cat = find_mb_release_id(raw_cat, name, track_count)
 
@@ -308,7 +346,7 @@ def main():
                     "-l", SKIP_LOG, stage_dir
                 ])
                 time.sleep(1.0)
-                copy_booklets_and_extra_art(folder, matched_cat)
+                copy_booklets_and_extra_art(folder, matched_cat, album_path_map)
                 if os.path.exists(stage_dir):
                     shutil.rmtree(stage_dir)
             else:
@@ -319,6 +357,8 @@ def main():
             print(f" -> Error processing {name}: {e}")
             if os.path.exists(stage_dir):
                 shutil.rmtree(stage_dir)
+
+    print(f"\nDone! Fast-bypassed {skipped_count} already-tagged folders. Inspected {processed_count} remaining untagged folders.")
 
 if __name__ == "__main__":
     main()
