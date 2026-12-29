@@ -1,21 +1,3 @@
-Updated match_by_catno.py (Strict Label & Threshold Guard)-v13
-
-This version completely stops spurious matches (such as matching Batuka on Vale Music 0327 for BIS0327):
-
-Key Fixes in v13:
-
-Strict Label & Catalog Prefix Enforcement (is_valid_release_candidate):
-
-For any release starting with a label code (BIS, PTC, HMM, HMC, BPHR), the candidate MUST have the label name (BIS) OR catalog prefix (BIS-CD-327, BIS-327, CD-327) in MusicBrainz. Unrelated labels like Vale Music or Hymen Records are strictly rejected.
-
-Title Word Verification:
-
-For general releases, at least one major keyword from the local folder title (e.g. Baroque, Lute, Guitar) must match the MusicBrainz release title.
-
-Paired with config.yaml-v5 (strong_rec_thresh: 0.50):
-
-Rejects low-score matches (< 50% match score) so beets never forces a pop/electronic release into your classical library.
-
 import sys
 import os
 import re
