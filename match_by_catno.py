@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import time
+import unicodedata
 import musicbrainzngs
 import mutagen
 
@@ -12,15 +13,28 @@ CONFIG_FILE = os.path.expanduser(sys.argv[2]) if len(sys.argv) > 2 else os.path.
 SKIP_LOG = os.path.expanduser("~/Music/beets_catno_16bit_remaining.log")
 CATNO_RE = re.compile(r'([A-Za-z0-9-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
 
+LABEL_NAME_MAP = {
+    "BIS": ["BIS"],
+    "PTC": ["PENTATONE", "PTC"],
+    "HMC": ["HARMONIA MUNDI", "HMC"],
+    "HMM": ["HARMONIA MUNDI", "HMM"],
+    "BPHR": ["BERLINER", "BPHR"],
+    "NAXOS": ["NAXOS"],
+}
+
 musicbrainzngs.set_useragent("ClassicalLibraryTagger", "1.0", "https://musicbrainz.org")
 
+def clean_text_for_search(text):
+    """Removes diacritics, hyphens, and non-alphanumeric chars for safe Lucene queries."""
+    if not text:
+        return ""
+    text = unicodedata.normalize('NFD', text)
+    text = "".join(c for c in text if unicodedata.category(c) != 'Mn')
+    text = re.sub(r'[^a-zA-Z0-9\s]', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
 def get_imported_catalog_info():
-    """
-    Scans beets library for already-imported albums.
-    Returns:
-      - imported_tokens: set of all normalized catalog strings, album names, and numeric IDs
-      - album_path_map: dict mapping normalized catalog tokens / digits -> destination folder path
-    """
+    """Scans beets library for already-imported albums and maps catalog/album tokens."""
     imported_tokens = set()
     album_path_map = {}
     try:
@@ -49,7 +63,6 @@ def get_imported_catalog_info():
                     if path:
                         album_path_map[dig] = path
                         album_path_map[dig.lstrip('0')] = path
-
     except Exception as e:
         print(f"Warning loading beets library info: {e}")
     return imported_tokens, album_path_map
@@ -76,7 +89,24 @@ def expand_catno_variants(raw_cat):
             ])
         return list(dict.fromkeys(variants))
 
-    # 2. Harmonia Mundi digital
+    # 2. Pentatone (PTC) 7-digit releases
+    m_ptc = re.match(r'^(PTC)(\d{4})(\d{3})([A-Za-z]*)$', raw_cat, re.IGNORECASE)
+    if m_ptc:
+        p = m_ptc.group(1).upper()
+        n1, n2 = m_ptc.group(2), m_ptc.group(3)
+        full_num = f"{n1}{n2}"
+        suffix = m_ptc.group(4)
+        return [
+            f"{p} {n1} {n2}{suffix}",
+            f"{p}-{n1}-{n2}{suffix}",
+            f"{p} {full_num}{suffix}",
+            f"{p}-{full_num}{suffix}",
+            f"{p}{full_num}{suffix}",
+            f"{n1} {n2}{suffix}",
+            f"{full_num}{suffix}"
+        ]
+
+    # 3. Harmonia Mundi digital
     hm = re.match(r'^(90\d{4})(\d{2})?DI$', raw_cat, re.IGNORECASE)
     if hm:
         base, disc2 = hm.group(1), hm.group(2)
@@ -84,12 +114,12 @@ def expand_catno_variants(raw_cat):
             return [f"HMM {base}.{disc2}", f"HMM {base}/{disc2}", f"HMC {base}.{disc2}", f"HMM {base}-{disc2}"]
         return [f"HMM {base}", f"HMC {base}", f"HMM-{base}", f"HMC-{base}"]
 
-    # 3. Berliner Philharmoniker 7-digit download codes
-    bp = re.match(r'^(BPHR)(\d{6})\d$', raw_cat, re.IGNORECASE)
+    # 4. Berliner Philharmoniker
+    bp = re.match(r'^(BPHR)(\\d{6})\\d$', raw_cat, re.IGNORECASE)
     if bp:
         return [f"BPHR {bp.group(2)}", f"BPHR-{bp.group(2)}", f"BPHR{bp.group(2)}", raw_cat]
 
-    # 4. General label prefixes
+    # 5. General label prefixes
     m2 = re.match(r'^([A-Za-z]+)(\d+)([A-Za-z]*)$', raw_cat)
     if m2:
         p = m2.group(1).upper()
@@ -107,7 +137,7 @@ def expand_catno_variants(raw_cat):
                 ])
         return list(dict.fromkeys(variants))
 
-    # 5. Naxos 7-digit codes
+    # 6. Naxos 7-digit codes
     if re.match(r'^\d{7}$', raw_cat):
         return [f"{raw_cat[0]}.{raw_cat[1:]}", raw_cat]
 
@@ -131,28 +161,30 @@ def get_release_label_and_cat(r):
         return "", ""
 
 def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
-    """Strictly validates that a MusicBrainz release matches the expected label, catalog number, or title."""
+    """Validates that a MusicBrainz candidate matches expected label, catalog, or title."""
     try:
         label_name, cat_found = get_release_label_and_cat(r)
         rel_title = str(r.get("title") or "").upper()
-
         clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
-        m_prefix = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
 
+        m_prefix = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
         if m_prefix:
             prefix = m_prefix.group(1).upper()
             num = m_prefix.group(2).lstrip('0')
 
-            if prefix in {"BIS", "PTC", "HMC", "HMM", "BPHR"}:
-                label_match = (prefix in label_name.upper()) or ("BIS" in label_name.upper() if prefix == "BIS" else False)
-                cat_match = (prefix in clean_cat_found) or any(re.sub(r'[^A-Z0-9]', '', v.upper()) in clean_cat_found for v in cat_variants if len(v) >= 4)
-                num_match = (num in clean_cat_found)
+            allowed_labels = LABEL_NAME_MAP.get(prefix, [prefix])
+            label_match = any(l in label_name.upper() for l in allowed_labels)
+            cat_match = (prefix in clean_cat_found) or any(re.sub(r'[^A-Z0-9]', '', v.upper()) in clean_cat_found for v in cat_variants if len(v) >= 4)
+            num_match = (num in clean_cat_found)
 
-                if not ((label_match or cat_match) and num_match):
-                    return False
+            if (label_match or cat_match) and num_match:
+                return True
+            if label_match and num_match:
                 return True
 
-        title_words = [w.upper() for w in re.findall(r'\w+', clean_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
+        # Fallback keyword overlap check
+        clean_search_title = clean_text_for_search(clean_title)
+        title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title) if len(w) > 3 and w.lower() not in {'flac', 'bit', 'stereo', 'classical'}]
         if title_words and any(w in rel_title for w in title_words):
             return True
 
@@ -164,28 +196,37 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     cat_variants = expand_catno_variants(raw_cat)
     clean_title = re.sub(r'\s*\([^)]*\)\s*$', '', folder_name).strip()
 
-    m_prefix = re.match(r'^([A-Za-z]+)', raw_cat)
-    target_prefix = m_prefix.group(1).upper() if m_prefix else ""
-
+    # Strategy 1: Catalog search
     cat_queries = [f'catno:"{c}"' for c in cat_variants]
     lucene_q = " OR ".join(cat_queries)
-    if target_prefix:
-        lucene_q = f'({lucene_q}) AND (label:"{target_prefix}" OR label:{target_prefix} OR release:"{clean_title}")'
 
     releases = []
     try:
         res = musicbrainzngs.search_releases(query=lucene_q, limit=25)
         releases = res.get("release-list", [])
     except Exception as e:
-        print(f" [MB API targeted query warning]: {e}")
+        print(f" [MB API catalog query warning]: {e}")
 
+    # Strategy 2: Clean Title + Catalog number fallback
     if not releases and clean_title:
-        title_q = f'release:"{clean_title}"'
+        search_title = clean_text_for_search(clean_title)
+        num_m = re.search(r'\d+', raw_cat)
+        num_str = num_m.group(0) if num_m else ""
+        title_q = f'release:"{search_title}" AND catno:{num_str}' if num_str else f'release:"{search_title}"'
         try:
             res = musicbrainzngs.search_releases(query=title_q, limit=25)
             releases = res.get("release-list", [])
         except Exception as e:
             print(f" [MB API title query warning]: {e}")
+
+    # Strategy 3: Pure Clean Title search
+    if not releases and clean_title:
+        search_title = clean_text_for_search(clean_title)
+        try:
+            res = musicbrainzngs.search_releases(query=f'release:"{search_title}"', limit=25)
+            releases = res.get("release-list", [])
+        except Exception as e:
+            print(f" [MB API pure title query warning]: {e}")
 
     if not releases:
         return None, None
@@ -193,7 +234,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
     try:
         valid_releases = [r for r in releases if is_valid_release_candidate(r, raw_cat, clean_title, cat_variants)]
         if not valid_releases:
-            print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) that did not match label '{target_prefix}' or title")
+            print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) failing label/title checks")
             return None, None
 
         # Pass 1: Exact track count match
@@ -315,7 +356,6 @@ def main():
         norm_cat = re.sub(r'[^A-Z0-9]', '', raw_cat.upper())
         digits = re.sub(r'^[A-Z]+', '', norm_cat).lstrip('0')
 
-        # Fast Instant Bypass: Skip if catalog token or digits exist in library
         if norm_cat in imported_tokens or (digits and digits in imported_tokens):
             skipped_count += 1
             continue
