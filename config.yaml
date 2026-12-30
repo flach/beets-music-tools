@@ -15,10 +15,10 @@ import:
 
 plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hook
 
-hook:
-  hooks:
-    - event: album_imported
-      command: sh -c 'dst_dir="{album.path}"; find . -maxdepth 2 -type f \( -iname "*.pdf" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \) -exec cp -n {} "$dst_dir/" \;'
+#hook:
+#  hooks:
+#    - event: album_imported
+#      command: sh -c 'dst_dir="{album.path}"; find . -maxdepth 2 -type f \( -iname "*.pdf" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \) -exec cp -n {} "$dst_dir/" \;'
 
 chroma:
   auto: no
