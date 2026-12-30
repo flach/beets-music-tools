@@ -1,52 +1,49 @@
 import os
 import sys
+import re
 import subprocess
 import musicbrainzngs
 
 musicbrainzngs.set_useragent("ClassicalLibraryTagger", "1.0", "https://musicbrainz.org")
 
 CONFIG = os.path.expanduser("~/.config/beets/config.yaml")
-BASE_DIR = "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
+SOURCE_DIR = "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
+UNTAGGED_LIST = os.path.expanduser("~/Music/untagged_albums_FLAC16.txt")
 
-BIS_TARGETS = [
-    ("BIS1130", "A la française - Music for saxophone and piano (BIS1130 FLAC 16-bit)"),
-    ("BIS1686", "Aho - Concert for Chamber Orchestra (BIS1686 FLAC 16-bit)"),
-    ("BIS936",  "Aho - Symphonies Nos 2  7 (BIS936 FLAC 16-bit)"),
-    ("BIS396",  "Aho - Symphony No.1 (BIS396 FLAC 16-bit)"),
-    ("BIS706",  "Aho - Symphony No.9 (BIS706 FLAC 16-bit)"),
-    ("BIS856",  "Aho - Symphony No.10 (BIS856 FLAC 16-bit)"),
-    ("BIS1229", "Antiquities - Music for viola and accordion (BIS1229 FLAC 16-bit)"),
-    ("BIS1769", "Bach - Oboe Concertos (BIS1769 FLAC 16-bit)"),
-    ("BIS1218", "Beethoven - Grosse Fuge for string orchestra (BIS1218 FLAC 16-bit)"),
-    ("BIS726",  "Borodin - Symphonies No.1 and 2 (BIS726 FLAC 16-bit)"),
-    ("BIS1353", "Brahms - Clarinet Sonatas & Trio (BIS1353 FLAC 16-bit)"),
-    ("BIS213",  "Brahms - Viola Sonatas (BIS213 FLAC 16-bit)"),
-    ("BIS946",  "Bruckner - Symphony No.8 (BIS946 FLAC 16-bit)"),
-    ("BIS1248", "Classical Trombone Concertos (BIS1248 FLAC 16-bit)"),
-    ("BIS1414", "Feinberg - Piano Sonatas Nos. 7-12 (BIS1414 FLAC 16-bit)"),
-    ("BIS1358", "Glazunov - Symphony No.3 (BIS1358 FLAC 16-bit)"),
-    ("BIS1521", "Handel - Messiah Highlights (BIS1521 FLAC 16-bit)"),
-    ("BIS955",  "Handel - The Recorder Sonatas (BIS955 FLAC 16-bit)"),
-    ("BIS2107", "Hungarian String Trios (BIS2107 FLAC 16-bit)"),
-    ("BIS943",  "J.S. Bach - Guitar Sonatas (BIS943 FLAC 16-bit)"),
-    ("BIS1106", "Piano music by Agathe Backer Grondahl (BIS1106 FLAC 16-bit)"),
-    ("BIS1040", "Saint-SaÃ«ns - Piano Concertos Nos.1 & 2 (BIS1040 FLAC 16-bit)"),
-    ("BIS555",  "Saint-Saens - Symphony No.3 (BIS555 FLAC 16-bit)"),
-    ("BIS507",  "Schnittke - Cello Concerto No.1 (BIS507 FLAC 16-bit)"),
-    ("BIS577",  "Schnittke - Symphony no.1 (BIS577 FLAC 16-bit)"),
-]
+# Updated to capture sub-volume suffix letters (e.g. BIS1806A, BIS1806B)
+BIS_RE = re.compile(r'BIS(?:-CD|-SACD)?-?(\d+[A-Za-z]*)', re.IGNORECASE)
 
-def fetch_mbid(cat_code):
-    num = "".join(c for c in cat_code if c.isdigit())
+def get_imported_digits():
+    digits_set = set()
+    try:
+        out = subprocess.check_output(
+            ["beet", "-c", CONFIG, "list", "-a", "-f", "$catalognum\t$album\t$path"],
+            text=True
+        )
+        for line in out.splitlines():
+            for num in re.findall(r'\d{3,}', line):
+                digits_set.add(num)
+                digits_set.add(num.lstrip('0'))
+    except Exception as e:
+        print(f"Warning loading beets db: {e}")
+    return digits_set
+
+def fetch_mbid_for_bis(raw_code, folder_name):
+    clean_title = re.sub(r'\s*\\([^)]*\\)\s*$', '', folder_name).strip()
+    if ' - ' in clean_title:
+        clean_title = clean_title.split(' - ', 1)[1]
+
     queries = [
-        f'catno:"BIS-CD-{num}"',
-        f'catno:"BIS-SACD-{num}"',
-        f'catno:"BIS-{num}"',
-        f'catno:"{num}" AND label:BIS'
+        f'catno:"BIS-CD-{raw_code}"',
+        f'catno:"BIS-SACD-{raw_code}"',
+        f'catno:"BIS-{raw_code}"',
+        f'catno:"BIS {raw_code}"',
+        f'catno:"{raw_code}" AND label:BIS',
+        f'release:"{clean_title}" AND label:BIS'
     ]
     for q in queries:
         try:
-            res = musicbrainzngs.search_releases(query=q, limit=5)
+            res = musicbrainzngs.search_releases(query=q, limit=10)
             releases = res.get("release-list", [])
             if releases:
                 return releases[0]["id"]
@@ -55,24 +52,63 @@ def fetch_mbid(cat_code):
     return None
 
 def main():
-    print("Starting exact UUID resolution and quiet import...")
-    print("--------------------------------------------------")
-    for cat_code, folder in BIS_TARGETS:
-        full_path = os.path.join(BASE_DIR, folder)
-        if not os.path.exists(full_path):
-            print(f"Skipping (not found): {folder}")
+    print("Loading live beets database records...")
+    digits_set = get_imported_digits()
+
+    target_folders = []
+    if os.path.exists(UNTAGGED_LIST):
+        print(f"Reading target folders from: {UNTAGGED_LIST}")
+        with open(UNTAGGED_LIST, 'r', encoding='utf-8') as f:
+            for line in f:
+                p = line.strip()
+                if p and os.path.isdir(p):
+                    target_folders.append(p)
+    else:
+        target_folders = sorted(
+            os.path.join(SOURCE_DIR, d)
+            for d in os.listdir(SOURCE_DIR)
+            if os.path.isdir(os.path.join(SOURCE_DIR, d)) and not d.startswith('.')
+        )
+
+    print(f"Loaded {len(target_folders)} target folders. Scanning for untagged BIS releases...\n")
+
+    bis_count = 0
+    imported_count = 0
+
+    for folder in target_folders:
+        fname = os.path.basename(folder)
+        m = BIS_RE.search(fname)
+        if not m:
             continue
 
-        print(f"Resolving UUID for {cat_code}...")
-        mbid = fetch_mbid(cat_code)
-        if mbid:
-            print(f" -> Found UUID: {mbid} for {folder}")
-            subprocess.run(["beet", "-c", CONFIG, "import", "-q", "--search-id", mbid, full_path])
-        else:
-            print(f" -> Could not resolve UUID for {cat_code}")
+        raw_code = m.group(1).upper()
+        digits_only = re.sub(r'[^\d]', '', raw_code)
 
-    print("--------------------------------------------------")
-    print("UUID import sweep completed!")
+        if digits_only in digits_set or digits_only.lstrip('0') in digits_set:
+            print(f"Bypassing (Already in beets DB): {fname}")
+            continue
+
+        bis_count += 1
+        print(f"[{bis_count}] Processing BIS Catalog #{raw_code}: {fname}")
+        mbid = fetch_mbid_for_bis(raw_code, fname)
+
+        if mbid:
+            print(f" -> Resolved UUID: {mbid}")
+            print(f" -> Importing non-interactively...")
+            res = subprocess.run([
+                "beet", "-c", CONFIG, "import", "-q",
+                "--set", "quiet_fallback=asis",
+                "--search-id", mbid, folder
+            ])
+            if res.returncode == 0:
+                imported_count += 1
+                digits_set.add(digits_only)
+        else:
+            print(f" -> Could not resolve MusicBrainz UUID for BIS-{raw_code}")
+
+    print(f"\nCompleted BIS UUID import sweep!")
+    print(f" - Untagged BIS albums processed: {bis_count}")
+    print(f" - Successfully imported via UUID: {imported_count}")
 
 if __name__ == "__main__":
     main()
