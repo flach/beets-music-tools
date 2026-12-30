@@ -13,10 +13,7 @@ import:
   group_albums: no
   languages: en
 
-plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hook # discogs
-
-discogs:
-  user_token: ydpOtSlXbqgBSMWsZwooCQcJXxYDGuHkSKpBctAg
+plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hook
 
 hook:
   hooks:
