@@ -13,7 +13,7 @@ import:
   group_albums: no
   languages: en
 
-plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hook
+plugins: musicbrainz chroma fetchart embedart scrub info inline fromfilename hook duplicates
 
 #hook:
 #  hooks:
