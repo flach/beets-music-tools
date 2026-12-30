@@ -1,7 +1,7 @@
 Database checked:           /Users/flach/Music/beets_stereo.db
-Known tagged signatures:    170
+Known tagged signatures:    175
 Total source album folders: 229
-Remaining to be tagged:     129
+Remaining to be tagged:     127
 
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/A la française - Music for saxophone and piano (BIS1130 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/Aber der Richtige... (PTC5186653 FLAC 16-bit)
@@ -52,7 +52,6 @@ Remaining to be tagged:     129
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/J.S. Bach - Concertos, Vol.1 (BWV 1041, 1042, 1043, 1060) (BIS961 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/J.S. Bach - Das Wohltemperierte Klavier, Buch I (BIS813-14 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/J.S. Bach - Guitar Sonatas (BIS943 FLAC 16-bit)
-/Volumes/Music/Stereo/Classical/FLAC 16-bit/J.S. Bach - Lute Music (BIS587-88 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/J.S. Bach - Partitas for harpsichord (BIS1313-14 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/James MacMillan - String Quartets (BIS1269 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/Kodaly - Duos (BIS172 FLAC 16-bit)
@@ -78,7 +77,6 @@ Remaining to be tagged:     129
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/Piano and Guitar (BIS671 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/Piano music by Agathe Backer Grondahl (BIS1106 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/Printemps (BIS536 FLAC 16-bit)
-/Volumes/Music/Stereo/Classical/FLAC 16-bit/R. Schumann - Symphonies Nos. 1  2 Re-Orchestrate... (8.574429 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/R. Strauss - Josephslegende (8.574551 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/Recorder Concertos (BIS271 FLAC 16-bit)
 /Volumes/Music/Stereo/Classical/FLAC 16-bit/Reger - Mozart Variations (BIS771 FLAC 16-bit)
