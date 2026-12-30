@@ -104,18 +104,16 @@ def main():
 
         mbid = resolve_uuid(raw_code)
         if mbid:
-            print(f"Importing BIS #{raw_code} -> UUID: {mbid}")
-            # Global -s options placed before 'import'
+            print(f"Importing with MB tags: BIS #{raw_code} -> UUID: {mbid}")
             cmd = [
                 "beet",
                 "-c", CONFIG,
-                "-s", "match.strong_rec_thresh=1.0",
-                "-s", "import.quiet_fallback=asis",
-                "import", "-q",
+                "import",
                 "--search-id", mbid,
                 folder
             ]
-            res = subprocess.run(cmd)
+            # Sends 'a' (Apply) directly to standard input
+            res = subprocess.run(cmd, input="a\n", text=True)
             if res.returncode == 0:
                 imported_count += 1
                 imported_digits.add(num_digits)
@@ -125,7 +123,7 @@ def main():
     print("\n-----------------------------------------------------")
     print(f"Sweep Completed!")
     print(f" - Bypassed (Already tagged): {skipped_count}")
-    print(f" - Successfully imported via UUID: {imported_count}")
+    print(f" - Successfully imported with MB tags: {imported_count}")
 
 if __name__ == "__main__":
     main()
