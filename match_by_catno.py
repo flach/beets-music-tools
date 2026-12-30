@@ -8,8 +8,22 @@ import unicodedata
 import musicbrainzngs
 import mutagen
 
-SOURCE_DIR = sys.argv[1] if len(sys.argv) > 1 else "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
-CONFIG_FILE = os.path.expanduser(sys.argv[2]) if len(sys.argv) > 2 else os.path.expanduser("~/.config/beets/config.yaml")
+LIST_FILE = None
+SOURCE_DIR = "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
+CONFIG_FILE = os.path.expanduser("~/.config/beets/config.yaml")
+
+args = sys.argv[1:]
+if "--list" in args:
+    idx = args.index("--list")
+    if idx + 1 < len(args):
+        LIST_FILE = os.path.expanduser(args[idx + 1])
+    args = [a for i, a in enumerate(args) if i not in (idx, idx + 1)]
+
+if len(args) > 0:
+    SOURCE_DIR = os.path.expanduser(args[0])
+if len(args) > 1:
+    CONFIG_FILE = os.path.expanduser(args[1])
+
 SKIP_LOG = os.path.expanduser("~/Music/beets_catno_16bit_remaining.log")
 CATNO_RE = re.compile(r'([A-Za-z0-9.-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
 
@@ -32,7 +46,6 @@ GENERIC_STOP_WORDS = {
 musicbrainzngs.set_useragent("ClassicalLibraryTagger", "1.0", "https://musicbrainz.org")
 
 def clean_text_for_search(text):
-    """Removes diacritics, hyphens, and non-alphanumeric chars for safe Lucene queries."""
     if not text:
         return ""
     text = unicodedata.normalize('NFD', text)
@@ -41,7 +54,6 @@ def clean_text_for_search(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 def get_imported_catalog_info():
-    """Scans beets library for already-imported albums and maps catalog/album tokens."""
     imported_tokens = set()
     album_path_map = {}
     try:
@@ -83,7 +95,6 @@ def get_imported_catalog_info():
 def expand_catno_variants(raw_cat):
     variants = []
     
-    # 0. Multi-disc catalog ranges (e.g. BIS1770-72, BIS587-88, BIS813-14, BIS1313-14, BIS1667-68)
     m_range = re.match(r'^([A-Za-z]+)(\d+)-(\d+)$', raw_cat, re.IGNORECASE)
     if m_range:
         p = m_range.group(1).upper()
@@ -114,7 +125,6 @@ def expand_catno_variants(raw_cat):
         ])
         return list(dict.fromkeys(variants))
 
-    # 1. BIS releases (including sub-volume letters like BIS1806A or leading zeroes like BIS0273)
     m = re.match(r'^(BIS)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m:
         p = m.group(1).upper()
@@ -137,7 +147,6 @@ def expand_catno_variants(raw_cat):
                 ])
         return list(dict.fromkeys(variants))
 
-    # 2. Pentatone (PTC) 7-digit releases
     m_ptc = re.match(r'^(PTC)(\d{4})(\d{3})([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m_ptc:
         p = m_ptc.group(1).upper()
@@ -154,7 +163,6 @@ def expand_catno_variants(raw_cat):
             f"{full_num}{suffix}"
         ]
 
-    # 3. Harmonia Mundi digital
     hm = re.match(r'^(90\d{4})(\d{2})?DI$', raw_cat, re.IGNORECASE)
     if hm:
         base, disc2 = hm.group(1), hm.group(2)
@@ -162,12 +170,10 @@ def expand_catno_variants(raw_cat):
             return [f"HMM {base}.{disc2}", f"HMM {base}/{disc2}", f"HMC {base}.{disc2}", f"HMM {base}-{disc2}"]
         return [f"HMM {base}", f"HMC {base}", f"HMM-{base}", f"HMC-{base}"]
 
-    # 4. Berliner Philharmoniker
     bp = re.match(r'^(BPHR)(\d{6})\d$', raw_cat, re.IGNORECASE)
     if bp:
         return [f"BPHR {bp.group(2)}", f"BPHR-{bp.group(2)}", f"BPHR{bp.group(2)}", raw_cat]
 
-    # 5. Naxos 7-digit codes and dotted formats (8553739 or 8.574551)
     m_naxos_dot = re.match(r'^(8)\.(\d{6})$', raw_cat)
     if m_naxos_dot:
         raw_combined = f"{m_naxos_dot.group(1)}{m_naxos_dot.group(2)}"
@@ -177,7 +183,6 @@ def expand_catno_variants(raw_cat):
         dotted = f"{raw_cat[0]}.{raw_cat[1:]}"
         return [dotted, raw_cat, f"NAXOS {dotted}", f"NAXOS-{dotted}"]
 
-    # 6. General label prefixes (Chandos, Hyperion, etc.)
     m2 = re.match(r'^([A-Za-z]+)(\d+)([A-Za-z]*)$', raw_cat)
     if m2:
         p = m2.group(1).upper()
@@ -197,7 +202,6 @@ def expand_catno_variants(raw_cat):
     return [raw_cat]
 
 def get_release_label_and_cat(r):
-    """Safely extracts label name and catalog number from MusicBrainz release record."""
     try:
         label_info = r.get("label-info-list")
         label_name = ""
@@ -214,7 +218,6 @@ def get_release_label_and_cat(r):
         return "", ""
 
 def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
-    """Validates that a MusicBrainz candidate matches expected label, catalog, or title."""
     try:
         label_name, cat_found = get_release_label_and_cat(r)
         rel_title = str(r.get("title") or "").upper()
@@ -234,7 +237,6 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
             if num_match and (label_match or prefix_cat_match):
                 return True
 
-        # Fallback title keyword overlap check (works even when MB API catalog field is empty)
         clean_search_title = clean_text_for_search(clean_title)
         title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title) 
                        if len(w) > 3 and w.lower() not in GENERIC_STOP_WORDS]
@@ -353,7 +355,6 @@ def stage_and_unify_album(src_folder, folder_name, stage_dir):
     return count
 
 def copy_booklets_and_extra_art(src_folder, matched_cat, album_path_map):
-    """Copies all PDF booklets and image files directly to the beets library album folder."""
     try:
         norm_cat = re.sub(r'[^A-Z0-9]', '', matched_cat.upper())
         digits = re.sub(r'^[A-Z]+', '', norm_cat).lstrip('0')
@@ -389,12 +390,22 @@ def main():
     imported_tokens, album_path_map = get_imported_catalog_info()
     print(f"Loaded {len(imported_tokens)} already-imported catalog/album tokens from {CONFIG_FILE}.")
 
-    folders = sorted(
-        os.path.join(SOURCE_DIR, d)
-        for d in os.listdir(SOURCE_DIR)
-        if os.path.isdir(os.path.join(SOURCE_DIR, d)) and not d.startswith('.')
-    )
-    print(f"Scanning {len(folders)} folders in {SOURCE_DIR}...\n")
+    folders = []
+    if LIST_FILE and os.path.exists(LIST_FILE):
+        print(f"Reading target untagged album list from: {LIST_FILE}")
+        with open(LIST_FILE, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith('/') and os.path.isdir(line):
+                    folders.append(line)
+        print(f"Loaded {len(folders)} explicit target folders from list file.\n")
+    else:
+        folders = sorted(
+            os.path.join(SOURCE_DIR, d)
+            for d in os.listdir(SOURCE_DIR)
+            if os.path.isdir(os.path.join(SOURCE_DIR, d)) and not d.startswith('.')
+        )
+        print(f"Scanning {len(folders)} folders in {SOURCE_DIR}...\n")
 
     skipped_count = 0
     processed_count = 0
