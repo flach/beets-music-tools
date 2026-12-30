@@ -1,85 +1,108 @@
-import os
 import sys
-import sqlite3
-from concurrent.futures import ThreadPoolExecutor
-from mutagen import File as MutagenFile
+import os
+import re
+import subprocess
+import unicodedata
 
 SOURCE_DIR = "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
-DB_PATH = os.path.expanduser("~/Music/beets_stereo.db")
-AUDIO_EXTS = {".flac", ".wav", ".aiff", ".m4a", ".mp3", ".ogg", ".dsf"}
+CONFIG_FILE = os.path.expanduser("~/.config/beets/config.yaml")
+OUTPUT_LIST = os.path.expanduser("~/Music/untagged_albums_FLAC16.txt")
 
-def get_duration_signature(folder_path):
-    """Reads track durations for a single folder."""
-    durations = []
+if len(sys.argv) > 1:
+    SOURCE_DIR = os.path.expanduser(sys.argv[1])
+if len(sys.argv) > 2:
+    CONFIG_FILE = os.path.expanduser(sys.argv[2])
+
+def clean_text(text):
+    if not text:
+        return ""
+    text = unicodedata.normalize('NFD', text)
+    text = "".join(c for c in text if unicodedata.category(c) != 'Mn')
+    text = re.sub(r'[^a-zA-Z0-9\s]', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip().upper()
+
+def get_imported_tokens_and_numbers():
+    tokens = set()
+    digits_set = set()
     try:
-        entries = os.listdir(folder_path)
-    except OSError:
-        return folder_path, None
+        out = subprocess.check_output(
+            ["beet", "-c", CONFIG_FILE, "list", "-a", "-f", "$catalognum\t$album\t$path"],
+            text=True
+        )
+        for line in out.splitlines():
+            parts = line.strip().split('\t')
+            if not parts:
+                continue
+            catno = parts[0] if len(parts) > 0 else ""
+            album = parts[1] if len(parts) > 1 else ""
+            path = parts[2] if len(parts) > 2 else ""
 
-    for f in entries:
-        if os.path.splitext(f)[1].lower() in AUDIO_EXTS:
-            full_path = os.path.join(folder_path, f)
-            try:
-                audio = MutagenFile(full_path)
-                if audio is not None and audio.info is not None:
-                    durations.append(round(audio.info.length))
-            except Exception:
-                pass
-    return folder_path, (tuple(sorted(durations)) if durations else None)
+            for text in (catno, album, os.path.basename(path)):
+                c_text = clean_text(text)
+                if c_text:
+                    tokens.add(re.sub(r'[^A-Z0-9]', '', c_text))
+                for num in re.findall(r'\d{3,}', text):
+                    digits_set.add(num)
+                    digits_set.add(num.lstrip('0'))
+    except Exception as e:
+        print(f"Warning loading beets library: {e}")
+    return tokens, digits_set
 
-# 1. Load duration signatures from beets SQLite DB (local SSD - instant)
-conn = sqlite3.connect(DB_PATH)
-cur = conn.cursor()
-cur.execute("SELECT path, length FROM items WHERE length IS NOT NULL")
-folder_lengths = {}
-for raw_path, length in cur.fetchall():
-    p = raw_path.decode("utf-8", "surrogateescape") if isinstance(raw_path, bytes) else raw_path
-    parent = os.path.dirname(p)
-    folder_lengths.setdefault(parent, []).append(round(float(length)))
-conn.close()
+def is_already_imported(folder_name, tokens, digits_set):
+    # 1. Check numeric catalog tokens
+    num_matches = re.findall(r'\d{3,}', folder_name)
+    for num in num_matches:
+        if num in digits_set or num.lstrip('0') in digits_set:
+            return True
 
-tagged_signatures = {tuple(sorted(lengths)) for lengths in folder_lengths.values()}
-tagged_counts = {len(sig) for sig in tagged_signatures}
-sys.stderr.write(f"Loaded {len(tagged_signatures)} signatures from {DB_PATH}\n")
+    # 2. Clean folder name & strip artist prefix (e.g. "Beethoven - ")
+    clean_name = re.sub(r'\s*\\([^)]*\\)\s*$', '', folder_name).strip()
+    if ' - ' in clean_name:
+        clean_name = clean_name.split(' - ', 1)[1]
 
-# 2. List source folders & track counts (directory listing only - fast on NAS)
-sys.stderr.write("Listing source folders on NAS...\n")
-candidates_to_inspect = []
-definitely_untagged = []
-total_source = 0
+    norm_name = re.sub(r'[^A-Z0-9]', '', clean_text(clean_name))
+    if norm_name and norm_name in tokens:
+        return True
 
-for root, _, files in os.walk(SOURCE_DIR):
-    audio_files = [f for f in files if os.path.splitext(f)[1].lower() in AUDIO_EXTS]
-    if not audio_files:
-        continue
-    total_source += 1
-    # If no tagged album even has this track count, it's definitely untagged!
-    if len(audio_files) not in tagged_counts:
-        definitely_untagged.append(root)
-    else:
-        candidates_to_inspect.append(root)
+    # 3. Word set overlap test for long titles
+    words = set(w for w in clean_text(clean_name).split() if len(w) > 3)
+    if len(words) >= 3:
+        for t in tokens:
+            matched_words = sum(1 for w in words if w in t)
+            if matched_words / len(words) >= 0.7:
+                return True
 
-sys.stderr.write(
-    f"Found {total_source} source folders: {len(definitely_untagged)} immediately unmatched by track count, "
-    f"{len(candidates_to_inspect)} need duration check...\n"
-)
+    return False
 
-# 3. Only read FLAC headers on the subset with matching track counts (4 threads for NAS)
-remaining = list(definitely_untagged)
-with ThreadPoolExecutor(max_workers=4) as pool:
-    for idx, (src, sig) in enumerate(pool.map(get_duration_signature, candidates_to_inspect), 1):
-        sys.stderr.write(f"\rChecking {idx}/{len(candidates_to_inspect)}: {os.path.basename(src)[:45]:<45}")
-        sys.stderr.flush()
-        if sig and sig not in tagged_signatures:
-            remaining.append(src)
+def main():
+    print(f"Loading live beets database records from {CONFIG_FILE}...")
+    tokens, digits_set = get_imported_tokens_and_numbers()
+    print(f"Loaded {len(tokens)} title tokens and {len(digits_set)} catalog number tokens.\n")
 
-remaining.sort()
-sys.stderr.write("\nDone!\n")
+    folders = sorted(
+        os.path.join(SOURCE_DIR, d)
+        for d in os.listdir(SOURCE_DIR)
+        if os.path.isdir(os.path.join(SOURCE_DIR, d)) and not d.startswith('.')
+    )
 
-print(f"Database checked:           {DB_PATH}")
-print(f"Known tagged signatures:    {len(tagged_signatures)}")
-print(f"Total source album folders: {total_source}")
-print(f"Remaining to be tagged:     {len(remaining)}\n")
+    untagged_folders = []
+    skipped_count = 0
 
-for path in remaining:
-    print(path)
+    for fpath in folders:
+        fname = os.path.basename(fpath)
+        if is_already_imported(fname, tokens, digits_set):
+            skipped_count += 1
+        else:
+            untagged_folders.append(fpath)
+
+    with open(OUTPUT_LIST, 'w', encoding='utf-8') as f:
+        for folder in untagged_folders:
+            f.write(folder + '\n')
+
+    print(f"Scan Complete!")
+    print(f" - Already Tagged / Bypassed: {skipped_count} folders")
+    print(f" - Truly Untagged Folders: {len(untagged_folders)}")
+    print(f" - Updated untagged list written to: {OUTPUT_LIST}")
+
+if __name__ == "__main__":
+    main()
