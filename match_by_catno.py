@@ -30,16 +30,16 @@ CATNO_RE = re.compile(r'([A-Za-z0-9.-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bi
 LABEL_NAME_MAP = {
     "BIS": ["BIS", "BIS RECORDS"],
     "PTC": ["PENTATONE", "PENTATONE CLASSICS", "PTC"],
-    "HMC": ["HARMONIA MUNDI", "HARMONIA MUNDI CLASSIQUE", "HMC"],
-    "HMM": ["HARMONIA MUNDI", "HMM"],
+    "HMC": ["HARMONIA MUNDI", "HARMONIA MUNDI CLASSIQUE", "HMC", "HMM"],
+    "HMM": ["HARMONIA MUNDI", "HARMONIA MUNDI CLASSIQUE", "HMC", "HMM"],
     "BPHR": ["BERLINER", "BERLINER PHILHARMONIKER", "BPHR"],
     "NAXOS": ["NAXOS"],
     "CHAN": ["CHANDOS", "CHAN"],
 }
 
 GENERIC_STOP_WORDS = {
-    'flac', 'bit', 'stereo', 'classical', 'music', 'album', 'volume', 'works', 
-    'records', 'recording', 'major', 'minor', 'part', 'piano', 'violin', 
+    'flac', 'bit', 'stereo', 'classical', 'music', 'album', 'volume', 'works',
+    'records', 'recording', 'major', 'minor', 'part', 'piano', 'violin',
     'concerto', 'sonata', 'suite', 'orchestra', 'symphony', 'quartet'
 }
 
@@ -77,7 +77,7 @@ def get_imported_catalog_info():
                     if path:
                         album_path_map[clean_token] = path
 
-                clean_path_title = re.sub(r'\s*\\[[^\\]]*\]', '', os.path.basename(path))
+                clean_path_title = re.sub(r'\s*\[[^\]]*\]', '', os.path.basename(path))
                 clean_path_token = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_path_title).upper())
                 if clean_path_token:
                     imported_tokens.add(clean_path_token)
@@ -93,21 +93,27 @@ def get_imported_catalog_info():
     return imported_tokens, album_path_map
 
 def expand_catno_variants(raw_cat):
-    variants = []
-    
+    variants = [raw_cat]
+
+    # Range expansions like BIS1731-33 or BIS1731-1733
     m_range = re.match(r'^([A-Za-z]+)(\d+)-(\d+)$', raw_cat, re.IGNORECASE)
     if m_range:
         p = m_range.group(1).upper()
         start_str = m_range.group(2)
         end_str = m_range.group(3)
-        
+
         if len(end_str) < len(start_str):
             prefix_len = len(start_str) - len(end_str)
-            end_num_val = int(start_str[:prefix_len] + end_str)
+            full_end_str = start_str[:prefix_len] + end_str
+            end_num_val = int(full_end_str)
+            short_end_str = end_str
         else:
+            full_end_str = end_str
             end_num_val = int(end_str)
+            short_end_str = end_str[len(start_str)-len(end_str):] if len(end_str) == len(start_str) else end_str
+
         start_num_val = int(start_str)
-        
+
         for n in range(start_num_val, end_num_val + 1):
             n_str = str(n)
             n_clean = n_str.lstrip('0') or '0'
@@ -116,73 +122,92 @@ def expand_catno_variants(raw_cat):
                 f"{p}-CD-{n_str}", f"{p}-SACD-{n_str}",
                 f"{p}-{n_clean}", f"{p} {n_clean}", f"{p}{n_clean}"
             ])
+
         variants.extend([
-            f"{p}-{start_str}-{end_str}",
-            f"{p} {start_str}-{end_str}",
-            f"{p}-{start_str}/{end_str}",
-            f"{p} {start_str}/{end_str}",
-            f"{p}{start_str}-{end_str}"
+            f"{p}-{start_str}/{full_end_str}", f"{p} {start_str}/{full_end_str}",
+            f"{p}-{start_str}/{short_end_str}", f"{p} {start_str}/{short_end_str}",
+            f"{p}-CD-{start_str}/{full_end_str}", f"{p}-CD-{start_str}/{short_end_str}",
+            f"{p}-SACD-{start_str}/{full_end_str}", f"{p}-SACD-{start_str}/{short_end_str}",
+            f"{p}-{start_str}-{end_str}", f"{p} {start_str}-{end_str}", f"{p}{start_str}-{end_str}"
         ])
         return list(dict.fromkeys(variants))
 
-    m = re.match(r'^(BIS)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
-    if m:
-        p = m.group(1).upper()
-        num_raw = m.group(2)
+    # BIS with optional leading zero and disc suffix (e.g. BIS0273, BIS1806A)
+    m_bis = re.match(r'^(BIS)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
+    if m_bis:
+        p = m_bis.group(1).upper()
+        num_raw = m_bis.group(2)
         num_clean = num_raw.lstrip('0') or '0'
         num_padded = num_raw.zfill(4) if len(num_raw) < 4 else num_raw
-        suffix = m.group(3)
+        suffix = m_bis.group(3)
         suffixes = list(dict.fromkeys([suffix, ""])) if suffix else [""]
-        
+
         for n in dict.fromkeys([num_clean, num_raw, num_padded]):
             for s in suffixes:
                 variants.extend([
-                    f"{p}-SACD-{n}{s}",
-                    f"{p}-CD-{n}{s}",
-                    f"{p}-{n}{s}",
-                    f"{p} {n}{s}",
-                    f"{p}{n}{s}",
-                    f"CD-{n}{s}",
-                    f"SACD-{n}{s}",
+                    f"{p}-SACD-{n}{s}", f"{p}-CD-{n}{s}",
+                    f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}",
+                    f"CD-{n}{s}", f"SACD-{n}{s}"
                 ])
         return list(dict.fromkeys(variants))
 
+    # PTC format e.g. PTC5187034D or PTC5186001
     m_ptc = re.match(r'^(PTC)(\d{4})(\d{3})([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m_ptc:
         p = m_ptc.group(1).upper()
         n1, n2 = m_ptc.group(2), m_ptc.group(3)
         full_num = f"{n1}{n2}"
         suffix = m_ptc.group(4)
-        return [
-            f"{p} {n1} {n2}{suffix}",
-            f"{p}-{n1}-{n2}{suffix}",
-            f"{p} {full_num}{suffix}",
-            f"{p}-{full_num}{suffix}",
-            f"{p}{full_num}{suffix}",
-            f"{n1} {n2}{suffix}",
-            f"{full_num}{suffix}"
-        ]
+        variants.extend([
+            f"{p} {n1} {n2}{suffix}", f"{p}-{n1}-{n2}{suffix}",
+            f"{p} {full_num}{suffix}", f"{p}-{full_num}{suffix}", f"{p}{full_num}{suffix}",
+            f"{p} {n1} {n2}", f"{p}-{n1}-{n2}", f"{p} {full_num}", f"{p}-{full_num}", f"{full_num}"
+        ])
+        return list(dict.fromkeys(variants))
 
-    hm = re.match(r'^(90\d{4})(\d{2})?DI$', raw_cat, re.IGNORECASE)
+    # Harmonia Mundi format e.g. 902197, 902695DI, 90273132DI
+    hm = re.match(r'^(\d{6})(\d{2})?(DI)?$', raw_cat, re.IGNORECASE)
     if hm:
-        base, disc2 = hm.group(1), hm.group(2)
+        base = hm.group(1)
+        disc2 = hm.group(2)
         if disc2:
-            return [f"HMM {base}.{disc2}", f"HMM {base}/{disc2}", f"HMC {base}.{disc2}", f"HMM {base}-{disc2}"]
-        return [f"HMM {base}", f"HMC {base}", f"HMM-{base}", f"HMC-{base}"]
+            variants.extend([
+                f"HMM {base}.{disc2}", f"HMM {base}/{disc2}", f"HMC {base}.{disc2}", f"HMM {base}-{disc2}",
+                f"{base}.{disc2}", f"{base}/{disc2}", f"{base}-{disc2}"
+            ])
+        else:
+            variants.extend([f"HMM {base}", f"HMC {base}", f"HMM-{base}", f"HMC-{base}", base])
+        return list(dict.fromkeys(variants))
 
-    bp = re.match(r'^(BPHR)(\d{6})\d$', raw_cat, re.IGNORECASE)
+    # Berliner Philharmoniker e.g. BPHR240484
+    bp = re.match(r'^(BPHR)(\d{6})\d?$', raw_cat, re.IGNORECASE)
     if bp:
-        return [f"BPHR {bp.group(2)}", f"BPHR-{bp.group(2)}", f"BPHR{bp.group(2)}", raw_cat]
+        num = bp.group(2)
+        variants.extend([f"BPHR {num}", f"BPHR-{num}", f"BPHR{num}", raw_cat])
+        return list(dict.fromkeys(variants))
 
+    # Naxos dotted / non-dotted e.g. 8.574428 or 8574428
     m_naxos_dot = re.match(r'^(8)\.(\d{6})$', raw_cat)
     if m_naxos_dot:
         raw_combined = f"{m_naxos_dot.group(1)}{m_naxos_dot.group(2)}"
-        return [raw_cat, raw_combined, f"NAXOS {raw_cat}", f"NAXOS-{raw_cat}"]
+        variants.extend([raw_cat, raw_combined, f"NAXOS {raw_cat}", f"NAXOS-{raw_cat}", f"NAXOS {raw_combined}"])
+        return list(dict.fromkeys(variants))
 
     if re.match(r'^8\d{6}$', raw_cat):
         dotted = f"{raw_cat[0]}.{raw_cat[1:]}"
-        return [dotted, raw_cat, f"NAXOS {dotted}", f"NAXOS-{dotted}"]
+        variants.extend([dotted, raw_cat, f"NAXOS {dotted}", f"NAXOS-{dotted}", f"NAXOS {raw_cat}"])
+        return list(dict.fromkeys(variants))
 
+    # Chandos e.g. CHAN20400W
+    m_chan = re.match(r'^(CHAN)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
+    if m_chan:
+        p = m_chan.group(1).upper()
+        n = m_chan.group(2)
+        s = m_chan.group(3)
+        variants.extend([f"{p} {n}{s}", f"{p}-{n}{s}", f"{p}{n}{s}", f"{p} {n}", f"{p}-{n}", f"{p}{n}", n])
+        return list(dict.fromkeys(variants))
+
+    # Generic Prefix + Digits + Suffix
     m2 = re.match(r'^([A-Za-z]+)(\d+)([A-Za-z]*)$', raw_cat)
     if m2:
         p = m2.group(1).upper()
@@ -192,14 +217,10 @@ def expand_catno_variants(raw_cat):
         suffixes = list(dict.fromkeys([suffix, ""])) if suffix else [""]
         for n in dict.fromkeys([num_raw, num_clean_val]):
             for s in suffixes:
-                variants.extend([
-                    f"{p}-{n}{s}",
-                    f"{p} {n}{s}",
-                    f"{p}{n}{s}",
-                ])
+                variants.extend([f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}"])
         return list(dict.fromkeys(variants))
 
-    return [raw_cat]
+    return list(dict.fromkeys(variants))
 
 def get_release_label_and_cat(r):
     try:
@@ -223,22 +244,41 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
         rel_title = str(r.get("title") or "").upper()
         clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
 
-        m_prefix = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
-        if m_prefix:
-            prefix = m_prefix.group(1).upper()
-            num = m_prefix.group(2).lstrip('0')
+        # Check catalog number variants matching MB catalog number
+        for v in cat_variants:
+            clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
+            if clean_v and (clean_v in clean_cat_found or clean_cat_found in clean_v):
+                return True
 
+        # Determine brand prefix for label matching
+        prefix = ""
+        num = ""
+        if re.match(r'^(8\.|8\d{6})', raw_cat):
+            prefix = "NAXOS"
+            num = re.sub(r'[^0-9]', '', raw_cat)
+        elif re.match(r'^\d{6}', raw_cat):
+            prefix = "HMM"
+            num = raw_cat[:6]
+        else:
+            m_p = re.match(r'^([A-Za-z]+)(\d+)', raw_cat)
+            if m_p:
+                prefix = m_p.group(1).upper()
+                num = m_p.group(2).lstrip('0')
+
+        if prefix:
             allowed_labels = LABEL_NAME_MAP.get(prefix, [prefix])
             label_match = any(l in label_name.upper() for l in allowed_labels)
-
             prefix_cat_match = (prefix in clean_cat_found)
-            num_match = (num in clean_cat_found)
+            num_match = (num in clean_cat_found) if num else False
 
             if num_match and (label_match or prefix_cat_match):
                 return True
+            if label_match and any(v.upper() in rel_title for v in cat_variants):
+                return True
 
+        # Title fallback validation
         clean_search_title = clean_text_for_search(clean_title)
-        title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title) 
+        title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title)
                        if len(w) > 3 and w.lower() not in GENERIC_STOP_WORDS]
         if title_words and any(w in rel_title for w in title_words):
             return True
@@ -247,7 +287,7 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
     except Exception:
         return False
 
-def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
+def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
     cat_variants = expand_catno_variants(raw_cat)
     clean_title = re.sub(r'\s*\\([^)]*\\)\s*$', '', folder_name).strip()
 
@@ -289,12 +329,14 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
             print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) failing label/title checks")
             return None, None
 
+        # 1. Exact total track count match
         for r in valid_releases:
             mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
             if mb_count == track_count:
                 _, cat_found = get_release_label_and_cat(r)
                 return r["id"], cat_found or cat_variants[0]
 
+        # 2. Multi-disc sum track count match
         for r in valid_releases:
             media_list = r.get("medium-list", []) or []
             media_total = sum(int(m.get("track-count", 0) or 0) for m in media_list if isinstance(m, dict))
@@ -303,15 +345,39 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=2):
                 print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
                 return r["id"], cat_found or cat_variants[0]
 
+        # 3. Single Disc in Box Set match (NEW in v24)
+        for r in valid_releases:
+            media_list = r.get("medium-list", []) or []
+            for m in media_list:
+                if isinstance(m, dict):
+                    disc_count = int(m.get("track-count", 0) or 0)
+                    if disc_count == track_count:
+                        _, cat_found = get_release_label_and_cat(r)
+                        print(f"   [Box Set Single Disc Match]: Local folder track count {track_count} matches Disc {m.get('position','?')} track count")
+                        return r["id"], cat_found or cat_variants[0]
+
+        # 4. Single Disc in Box Set within tolerance (NEW in v24)
+        for r in valid_releases:
+            media_list = r.get("medium-list", []) or []
+            for m in media_list:
+                if isinstance(m, dict):
+                    disc_count = int(m.get("track-count", 0) or 0)
+                    if disc_count > 0 and abs(disc_count - track_count) <= tolerance:
+                        _, cat_found = get_release_label_and_cat(r)
+                        print(f"   [Box Set Disc Tolerance Match]: Local folder has {track_count} tracks, Disc {m.get('position','?')} has {disc_count}")
+                        return r["id"], cat_found or cat_variants[0]
+
+        # 5. Overall track count tolerance match
         for r in valid_releases:
             mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
             if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
                 _, cat_found = get_release_label_and_cat(r)
-                print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release has {mb_count}")
+                print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release lists {mb_count}")
                 return r["id"], cat_found or cat_variants[0]
 
+        # 6. Catalog match fallback for verified label/catalog candidates
         for r in valid_releases:
-            cat_found = get_release_label_and_cat(r)[1]
+            _, cat_found = get_release_label_and_cat(r)
             clean_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
             for v in cat_variants:
                 clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
