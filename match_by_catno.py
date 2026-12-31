@@ -345,7 +345,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
                 print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
                 return r["id"], cat_found or cat_variants[0]
 
-        # 3. Single Disc in Box Set match (NEW in v24)
+        # 3. Single Disc in Box Set match
         for r in valid_releases:
             media_list = r.get("medium-list", []) or []
             for m in media_list:
@@ -356,7 +356,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
                         print(f"   [Box Set Single Disc Match]: Local folder track count {track_count} matches Disc {m.get('position','?')} track count")
                         return r["id"], cat_found or cat_variants[0]
 
-        # 4. Single Disc in Box Set within tolerance (NEW in v24)
+        # 4. Single Disc in Box Set within tolerance
         for r in valid_releases:
             media_list = r.get("medium-list", []) or []
             for m in media_list:
@@ -367,7 +367,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
                         print(f"   [Box Set Disc Tolerance Match]: Local folder has {track_count} tracks, Disc {m.get('position','?')} has {disc_count}")
                         return r["id"], cat_found or cat_variants[0]
 
-        # 5. Overall track count tolerance match
+        # 5. Overall track count tolerance match (Max 3 tracks difference)
         for r in valid_releases:
             mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
             if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
@@ -375,18 +375,7 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
                 print(f"   [Tolerance Match]: Local has {track_count} tracks, MB release lists {mb_count}")
                 return r["id"], cat_found or cat_variants[0]
 
-        # 6. Catalog match fallback for verified label/catalog candidates
-        for r in valid_releases:
-            _, cat_found = get_release_label_and_cat(r)
-            clean_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
-            for v in cat_variants:
-                clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
-                if clean_v and (clean_v in clean_found or clean_found in clean_v):
-                    mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
-                    print(f"   [Catalog Match Fallback]: Accepting MBID {r['id']} ({cat_found}) — local has {track_count} tracks, MB lists {mb_count}")
-                    return r["id"], cat_found
-
-        print(f"   [Validation Guard]: None of the {len(valid_releases)} candidate(s) matched catalog number or track count")
+        print(f"   [Validation Guard]: None of the {len(valid_releases)} candidate(s) matched catalog number or track count within tolerance")
         return None, None
     except Exception as e:
         print(f"   [Matching Logic Warning]: {e}")
