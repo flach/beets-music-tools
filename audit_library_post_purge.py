@@ -2,6 +2,7 @@ import os
 import sqlite3
 
 DB_PATH = os.path.expanduser("~/Music/beets_stereo.db")
+TAGGED_DIR = "/Volumes/Music/Stereo_Tagged"
 SOURCE_DIR = "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
 
 def audit_library():
@@ -16,10 +17,9 @@ def audit_library():
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
 
-    # 1. Audit DB Items (Tracks) vs Disk
     cursor.execute("SELECT id, path, album_id FROM items")
     tracks = cursor.fetchall()
-    
+
     total_tracks = len(tracks)
     missing_files = []
     valid_track_count = 0
@@ -30,15 +30,20 @@ def audit_library():
             path_str = path_data.decode('utf-8', errors='ignore')
         else:
             path_str = str(path_data)
-            
-        if os.path.exists(path_str):
+
+        # Resolve relative DB paths against TAGGED_DIR
+        if not path_str.startswith('/'):
+            full_path = os.path.join(TAGGED_DIR, path_str)
+        else:
+            full_path = path_str
+
+        if os.path.exists(full_path):
             valid_track_count += 1
             if album_id:
                 db_album_ids.add(album_id)
         else:
-            missing_files.append((item_id, path_str))
+            missing_files.append((item_id, full_path))
 
-    # 2. Audit DB Albums
     cursor.execute("SELECT id, albumartist, album, catalognum FROM albums")
     albums = cursor.fetchall()
     total_albums = len(albums)
@@ -60,7 +65,6 @@ def audit_library():
     else:
         print("\nPERFECT: 100% of database track records match existing files on disk!")
 
-    # 3. Source Directory Status
     if os.path.exists(SOURCE_DIR):
         source_folders = [
             d for d in os.listdir(SOURCE_DIR)
@@ -68,7 +72,7 @@ def audit_library():
         ]
         print(f"\nRAW SOURCE DIRECTORY STATUS ({SOURCE_DIR}):")
         print(f"  • Total Source Folders Available: {len(source_folders)}")
-    
+
     print("\n==================================================")
     conn.close()
 
