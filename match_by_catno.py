@@ -10,6 +10,7 @@ import mutagen
 
 LIST_FILE = None
 SOURCE_DIR = "/Volumes/Music/Stereo/Classical/FLAC 16-bit"
+PROCESSED_DIR = os.path.join(SOURCE_DIR, "_Tagged_Source")
 CONFIG_FILE = os.path.expanduser("~/.config/beets/config.yaml")
 
 args = sys.argv[1:]
@@ -21,6 +22,7 @@ if "--list" in args:
 
 if len(args) > 0:
     SOURCE_DIR = os.path.expanduser(args[0])
+    PROCESSED_DIR = os.path.join(SOURCE_DIR, "_Tagged_Source")
 if len(args) > 1:
     CONFIG_FILE = os.path.expanduser(args[1])
 
@@ -94,14 +96,11 @@ def get_imported_catalog_info():
 
 def expand_catno_variants(raw_cat):
     variants = [raw_cat]
-
-    # Range expansions like BIS1731-33 or BIS1731-1733
     m_range = re.match(r'^([A-Za-z]+)(\d+)-(\d+)$', raw_cat, re.IGNORECASE)
     if m_range:
         p = m_range.group(1).upper()
         start_str = m_range.group(2)
         end_str = m_range.group(3)
-
         if len(end_str) < len(start_str):
             prefix_len = len(start_str) - len(end_str)
             full_end_str = start_str[:prefix_len] + end_str
@@ -111,9 +110,7 @@ def expand_catno_variants(raw_cat):
             full_end_str = end_str
             end_num_val = int(end_str)
             short_end_str = end_str[len(start_str)-len(end_str):] if len(end_str) == len(start_str) else end_str
-
         start_num_val = int(start_str)
-
         for n in range(start_num_val, end_num_val + 1):
             n_str = str(n)
             n_clean = n_str.lstrip('0') or '0'
@@ -122,7 +119,6 @@ def expand_catno_variants(raw_cat):
                 f"{p}-CD-{n_str}", f"{p}-SACD-{n_str}",
                 f"{p}-{n_clean}", f"{p} {n_clean}", f"{p}{n_clean}"
             ])
-
         variants.extend([
             f"{p}-{start_str}/{full_end_str}", f"{p} {start_str}/{full_end_str}",
             f"{p}-{start_str}/{short_end_str}", f"{p} {start_str}/{short_end_str}",
@@ -132,7 +128,6 @@ def expand_catno_variants(raw_cat):
         ])
         return list(dict.fromkeys(variants))
 
-    # BIS with optional leading zero and disc suffix (e.g. BIS0273, BIS1806A)
     m_bis = re.match(r'^(BIS)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m_bis:
         p = m_bis.group(1).upper()
@@ -141,7 +136,6 @@ def expand_catno_variants(raw_cat):
         num_padded = num_raw.zfill(4) if len(num_raw) < 4 else num_raw
         suffix = m_bis.group(3)
         suffixes = list(dict.fromkeys([suffix, ""])) if suffix else [""]
-
         for n in dict.fromkeys([num_clean, num_raw, num_padded]):
             for s in suffixes:
                 variants.extend([
@@ -151,7 +145,6 @@ def expand_catno_variants(raw_cat):
                 ])
         return list(dict.fromkeys(variants))
 
-    # PTC format e.g. PTC5187034D or PTC5186001
     m_ptc = re.match(r'^(PTC)(\d{4})(\d{3})([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m_ptc:
         p = m_ptc.group(1).upper()
@@ -165,7 +158,6 @@ def expand_catno_variants(raw_cat):
         ])
         return list(dict.fromkeys(variants))
 
-    # Harmonia Mundi format e.g. 902197, 902695DI, 90273132DI
     hm = re.match(r'^(\d{6})(\d{2})?(DI)?$', raw_cat, re.IGNORECASE)
     if hm:
         base = hm.group(1)
@@ -179,14 +171,12 @@ def expand_catno_variants(raw_cat):
             variants.extend([f"HMM {base}", f"HMC {base}", f"HMM-{base}", f"HMC-{base}", base])
         return list(dict.fromkeys(variants))
 
-    # Berliner Philharmoniker e.g. BPHR240484
-    bp = re.match(r'^(BPHR)(\d{6})\d?$', raw_cat, re.IGNORECASE)
+    bp = re.match(r'^(BPHR)(\d{6})\d?$', raw_cat)
     if bp:
         num = bp.group(2)
         variants.extend([f"BPHR {num}", f"BPHR-{num}", f"BPHR{num}", raw_cat])
         return list(dict.fromkeys(variants))
 
-    # Naxos dotted / non-dotted e.g. 8.574428 or 8574428
     m_naxos_dot = re.match(r'^(8)\.(\d{6})$', raw_cat)
     if m_naxos_dot:
         raw_combined = f"{m_naxos_dot.group(1)}{m_naxos_dot.group(2)}"
@@ -198,7 +188,6 @@ def expand_catno_variants(raw_cat):
         variants.extend([dotted, raw_cat, f"NAXOS {dotted}", f"NAXOS-{dotted}", f"NAXOS {raw_cat}"])
         return list(dict.fromkeys(variants))
 
-    # Chandos e.g. CHAN20400W
     m_chan = re.match(r'^(CHAN)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m_chan:
         p = m_chan.group(1).upper()
@@ -207,7 +196,6 @@ def expand_catno_variants(raw_cat):
         variants.extend([f"{p} {n}{s}", f"{p}-{n}{s}", f"{p}{n}{s}", f"{p} {n}", f"{p}-{n}", f"{p}{n}", n])
         return list(dict.fromkeys(variants))
 
-    # Generic Prefix + Digits + Suffix
     m2 = re.match(r'^([A-Za-z]+)(\d+)([A-Za-z]*)$', raw_cat)
     if m2:
         p = m2.group(1).upper()
@@ -244,13 +232,11 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
         rel_title = str(r.get("title") or "").upper()
         clean_cat_found = re.sub(r'[^A-Z0-9]', '', cat_found.upper())
 
-        # Check catalog number variants matching MB catalog number
         for v in cat_variants:
             clean_v = re.sub(r'[^A-Z0-9]', '', v.upper())
             if clean_v and (clean_v in clean_cat_found or clean_cat_found in clean_v):
                 return True
 
-        # Determine brand prefix for label matching
         prefix = ""
         num = ""
         if re.match(r'^(8\.|8\d{6})', raw_cat):
@@ -276,7 +262,6 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
             if label_match and any(v.upper() in rel_title for v in cat_variants):
                 return True
 
-        # Title fallback validation
         clean_search_title = clean_text_for_search(clean_title)
         title_words = [w.upper() for w in re.findall(r'\w+', clean_search_title)
                        if len(w) > 3 and w.lower() not in GENERIC_STOP_WORDS]
@@ -290,7 +275,6 @@ def is_valid_release_candidate(r, raw_cat, clean_title, cat_variants):
 def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
     cat_variants = expand_catno_variants(raw_cat)
     clean_title = re.sub(r'\s*\\([^)]*\\)\s*$', '', folder_name).strip()
-
     cat_queries = [f'catno:"{c}"' for c in cat_variants]
     lucene_q = " OR ".join(cat_queries)
 
@@ -329,14 +313,12 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
             print(f"   [Validation Guard]: Rejected {len(releases)} candidate(s) failing label/title checks")
             return None, None
 
-        # 1. Exact total track count match
         for r in valid_releases:
             mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
             if mb_count == track_count:
                 _, cat_found = get_release_label_and_cat(r)
                 return r["id"], cat_found or cat_variants[0]
 
-        # 2. Multi-disc sum track count match
         for r in valid_releases:
             media_list = r.get("medium-list", []) or []
             media_total = sum(int(m.get("track-count", 0) or 0) for m in media_list if isinstance(m, dict))
@@ -345,7 +327,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
                 print(f"   [Multi-Disc Sum Match]: Local has {track_count} tracks matching combined media total")
                 return r["id"], cat_found or cat_variants[0]
 
-        # 3. Single Disc in Box Set match
         for r in valid_releases:
             media_list = r.get("medium-list", []) or []
             for m in media_list:
@@ -356,7 +337,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
                         print(f"   [Box Set Single Disc Match]: Local folder track count {track_count} matches Disc {m.get('position','?')} track count")
                         return r["id"], cat_found or cat_variants[0]
 
-        # 4. Single Disc in Box Set within tolerance
         for r in valid_releases:
             media_list = r.get("medium-list", []) or []
             for m in media_list:
@@ -367,7 +347,6 @@ def find_mb_release_id(raw_cat, folder_name, track_count, tolerance=3):
                         print(f"   [Box Set Disc Tolerance Match]: Local folder has {track_count} tracks, Disc {m.get('position','?')} has {disc_count}")
                         return r["id"], cat_found or cat_variants[0]
 
-        # 5. Overall track count tolerance match (Max 3 tracks difference)
         for r in valid_releases:
             mb_count = int(r.get("medium-track-count", 0) or r.get("track-count", 0))
             if mb_count > 0 and abs(mb_count - track_count) <= tolerance:
@@ -442,6 +421,7 @@ def copy_booklets_and_extra_art(src_folder, matched_cat, album_path_map):
         print(f"   [Booklet Copy Warning]: {e}")
 
 def main():
+    os.makedirs(PROCESSED_DIR, exist_ok=True)
     imported_tokens, album_path_map = get_imported_catalog_info()
     print(f"Loaded {len(imported_tokens)} already-imported catalog/album tokens from {CONFIG_FILE}.")
 
@@ -458,7 +438,7 @@ def main():
         folders = sorted(
             os.path.join(SOURCE_DIR, d)
             for d in os.listdir(SOURCE_DIR)
-            if os.path.isdir(os.path.join(SOURCE_DIR, d)) and not d.startswith('.')
+            if os.path.isdir(os.path.join(SOURCE_DIR, d)) and not d.startswith('.') and not d.startswith('_')
         )
         print(f"Scanning {len(folders)} folders in {SOURCE_DIR}...\n")
 
@@ -479,6 +459,13 @@ def main():
         norm_folder_title = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_folder_title).upper())
 
         if norm_cat in imported_tokens or (digits and digits in imported_tokens) or (norm_folder_title and norm_folder_title in imported_tokens):
+            print(f" -> Already tagged. Archiving {name} -> _Tagged_Source/")
+            try:
+                dst = os.path.join(PROCESSED_DIR, name)
+                if not os.path.exists(dst):
+                    shutil.move(folder, dst)
+            except Exception as e:
+                print(f"    [Archive Warning]: {e}")
             skipped_count += 1
             continue
 
@@ -511,6 +498,13 @@ def main():
                 copy_booklets_and_extra_art(folder, matched_cat, album_path_map)
                 if os.path.exists(stage_dir):
                     shutil.rmtree(stage_dir)
+                print(f" -> Archiving processed source folder {name} -> _Tagged_Source/")
+                try:
+                    dst = os.path.join(PROCESSED_DIR, name)
+                    if not os.path.exists(dst):
+                        shutil.move(folder, dst)
+                except Exception as e:
+                    print(f"    [Archive Warning]: {e}")
             else:
                 print(f" -> No valid MusicBrainz match for {raw_cat}")
                 if os.path.exists(stage_dir):
@@ -520,7 +514,7 @@ def main():
             if os.path.exists(stage_dir):
                 shutil.rmtree(stage_dir)
 
-    print(f"\nDone! Fast-bypassed {skipped_count} already-tagged folders. Inspected {processed_count} remaining untagged folders.")
+    print(f"\nDone! Fast-bypassed & archived {skipped_count} already-tagged folders. Inspected {processed_count} remaining untagged folders.")
 
 if __name__ == "__main__":
     main()
