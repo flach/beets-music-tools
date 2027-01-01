@@ -79,7 +79,7 @@ def get_imported_catalog_info():
                     if path:
                         album_path_map[clean_token] = path
 
-                clean_path_title = re.sub(r'\s*\[[^\]]*\]', '', os.path.basename(path))
+                clean_path_title = re.sub(r'\s*\\[[^\\]]*\]', '', os.path.basename(path))
                 clean_path_token = re.sub(r'[^A-Z0-9]', '', clean_text_for_search(clean_path_title).upper())
                 if clean_path_token:
                     imported_tokens.add(clean_path_token)
@@ -171,7 +171,7 @@ def expand_catno_variants(raw_cat):
             variants.extend([f"HMM {base}", f"HMC {base}", f"HMM-{base}", f"HMC-{base}", base])
         return list(dict.fromkeys(variants))
 
-    bp = re.match(r'^(BPHR)(\d{6})\d?$', raw_cat)
+    bp = re.match(r'^(BPHR)(\d{6})\d?$', raw_cat, re.IGNORECASE)
     if bp:
         num = bp.group(2)
         variants.extend([f"BPHR {num}", f"BPHR-{num}", f"BPHR{num}", raw_cat])
@@ -495,16 +495,28 @@ def main():
                     "-l", SKIP_LOG, stage_dir
                 ])
                 time.sleep(1.0)
-                copy_booklets_and_extra_art(folder, matched_cat, album_path_map)
+
+                # STRICT VERIFICATION BEFORE MOVING:
+                # Query beets DB to verify that the album was ACTUALLY imported
+                out_check = subprocess.check_output(
+                    ["beet", "-c", CONFIG_FILE, "list", "-a", f"catalognum:{matched_cat}"],
+                    text=True
+                ).strip()
+
+                if out_check:
+                    copy_booklets_and_extra_art(folder, matched_cat, album_path_map)
+                    print(f" -> Import confirmed! Archiving processed source folder {name} -> _Tagged_Source/")
+                    try:
+                        dst = os.path.join(PROCESSED_DIR, name)
+                        if not os.path.exists(dst):
+                            shutil.move(folder, dst)
+                    except Exception as e:
+                        print(f"    [Archive Warning]: {e}")
+                else:
+                    print(f" -> [SKIP DETECTED]: beets skipped import for {name}. Keeping original source folder in main directory.")
+
                 if os.path.exists(stage_dir):
                     shutil.rmtree(stage_dir)
-                print(f" -> Archiving processed source folder {name} -> _Tagged_Source/")
-                try:
-                    dst = os.path.join(PROCESSED_DIR, name)
-                    if not os.path.exists(dst):
-                        shutil.move(folder, dst)
-                except Exception as e:
-                    print(f"    [Archive Warning]: {e}")
             else:
                 print(f" -> No valid MusicBrainz match for {raw_cat}")
                 if os.path.exists(stage_dir):
