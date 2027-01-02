@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import musicbrainzngs
 
 musicbrainzngs.set_useragent("ClassicalMBIDLookup", "1.0", "https://musicbrainz.org")
@@ -11,6 +12,14 @@ OUTPUT_FILE = os.path.expanduser("~/Music/mbid_candidates.txt")
 
 CATNO_RE = re.compile(r'([A-Za-z0-9.-]+)\s+(?:FLAC|AAC|DSF|ALAC|MP3|24-bit|16-bit)', re.IGNORECASE)
 
+def clean_text_for_search(text):
+    if not text:
+        return ""
+    text = unicodedata.normalize('NFD', text)
+    text = "".join(c for c in text if unicodedata.category(c) != 'Mn')
+    text = re.sub(r'[^a-zA-Z0-9\s]', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
 def expand_catno_variants(raw_cat):
     variants = [raw_cat]
     m_bis = re.match(r'^(BIS)(\d+)([A-Za-z]*)$', raw_cat, re.IGNORECASE)
@@ -19,7 +28,7 @@ def expand_catno_variants(raw_cat):
         num_clean = num_raw.lstrip('0') or '0'
         num_padded = num_raw.zfill(4) if len(num_raw) < 4 else num_raw
         for n in set([num_clean, num_raw, num_padded]):
-            variants.extend([f"{p}-SACD-{n}{s}", f"{p}-CD-{n}{s}", f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}"])
+            variants.extend([f"{p}-SACD-{n}{s}", f"{p}-CD-{n}{s}", f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}", f"CD-{n}{s}", f"SACD-{n}{s}"])
         return list(dict.fromkeys(variants))
 
     m_ptc = re.match(r'^(PTC)(\d{4})(\d{3})([A-Za-z]*)$', raw_cat, re.IGNORECASE)
@@ -57,21 +66,74 @@ def get_track_count(folder):
                 count += 1
     return count
 
-def search_mb(raw_cat):
-    cat_variants = expand_catno_variants(raw_cat)
-    cat_queries = [f'catno:"{c}"' for c in cat_variants]
-    lucene_q = " OR ".join(cat_queries)
+def search_mb(raw_cat, folder_name):
+    cat_variants = expand_catno_variants(raw_cat) if raw_cat else []
+    num_m = re.search(r'\d+', raw_cat) if raw_cat else None
+    num_str = num_m.group(0) if num_m else ""
 
-    for attempt in range(3):
-        try:
-            res = musicbrainzngs.search_releases(query=lucene_q, limit=5)
-            return res.get("release-list", [])
-        except Exception as e:
-            if "503" in str(e) and attempt < 2:
-                time.sleep(3.0 * (attempt + 1))
-            else:
-                return []
-    return []
+    if num_str and num_str not in cat_variants:
+        cat_variants.append(num_str)
+
+    releases = []
+
+    # Strategy 1: Catalog number Lucene query
+    if cat_variants:
+        cat_queries = [f'catno:"{c}"' for c in cat_variants]
+        lucene_q = " OR ".join(cat_queries)
+
+        for attempt in range(3):
+            try:
+                res = musicbrainzngs.search_releases(query=lucene_q, limit=10)
+                releases = res.get("release-list", [])
+                if releases:
+                    break
+            except Exception as e:
+                if "503" in str(e) and attempt < 2:
+                    time.sleep(3.0 * (attempt + 1))
+                else:
+                    break
+
+    # Clean folder title
+    clean_title = re.sub(r'\s*\\([^\\)]*\)\s*$', '', folder_name).strip()
+    search_title = clean_text_for_search(clean_title)
+
+    # Strategy 2: Fallback to Release Title + Catalog Number
+    if not releases and search_title:
+        title_cat_q = f'release:"{search_title}" AND catno:{num_str}' if num_str else f'release:"{search_title}"'
+        for attempt in range(2):
+            try:
+                res = musicbrainzngs.search_releases(query=title_cat_q, limit=10)
+                releases = res.get("release-list", [])
+                if releases:
+                    break
+            except Exception:
+                pass
+
+    # Strategy 3: Fallback to Pure Release Title
+    if not releases and search_title:
+        title_q = f'release:"{search_title}"'
+        for attempt in range(2):
+            try:
+                res = musicbrainzngs.search_releases(query=title_q, limit=10)
+                releases = res.get("release-list", [])
+                if releases:
+                    break
+            except Exception:
+                pass
+
+    # Strategy 4: Fallback to Bare Numeric Catalog Search
+    if not releases and num_str:
+        cat_num_q = f'catno:{num_str}'
+        for attempt in range(2):
+            try:
+                res = musicbrainzngs.search_releases(query=cat_num_q, limit=10)
+                releases = res.get("release-list", [])
+                if releases:
+                    break
+            except Exception:
+                pass
+
+    return releases
 
 def main():
     if not os.path.exists(LIST_FILE):
@@ -97,11 +159,7 @@ def main():
         out_lines.append(f"- **Local Path**: `{folder}`")
         out_lines.append(f"- **Local Tracks**: {local_tracks} | **Catalog No**: `{raw_cat}`")
 
-        if not raw_cat:
-            out_lines.append("  *Warning: No catalog number parsed.*\n")
-            continue
-
-        releases = search_mb(raw_cat)
+        releases = search_mb(raw_cat, name)
         time.sleep(1.2)  # Respect API rate limit
 
         if not releases:
@@ -117,11 +175,13 @@ def main():
 
             label_info = r.get("label-info-list", [])
             cat_found, label_name = "", ""
-            if label_info and isinstance(label_info, dict):
-                cat_found = label_info.get("catalog-number", "")
-                lbl_obj = label_info.get("label")
-                if isinstance(lbl_obj, dict):
-                    label_name = lbl_obj.get("name", "")
+            if label_info and isinstance(label_info, (list, tuple)) and label_info:
+                info = label_info[0]
+                if isinstance(info, dict):
+                    cat_found = info.get("catalog-number", "")
+                    lbl_obj = info.get("label")
+                    if isinstance(lbl_obj, dict):
+                        label_name = lbl_obj.get("name", "")
 
             url = f"https://musicbrainz.org/release/{mbid}"
             beet_cmd = f'beet -c ~/.config/beets/config.yaml import --search-id {mbid} "{folder}"'
