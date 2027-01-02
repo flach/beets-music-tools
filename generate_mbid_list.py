@@ -1,3 +1,4 @@
+cat << 'EOF' > ~/Music/beets-music-tools/generate_mbid_list.py
 import os
 import re
 import sys
@@ -28,14 +29,14 @@ def expand_catno_variants(raw_cat):
         num_clean = num_raw.lstrip('0') or '0'
         num_padded = num_raw.zfill(4) if len(num_raw) < 4 else num_raw
         for n in set([num_clean, num_raw, num_padded]):
-            variants.extend([f"{p}-SACD-{n}{s}", f"{p}-CD-{n}{s}", f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}", f"CD-{n}{s}", f"SACD-{n}{s}"])
+            variants.extend([f"{p}-SACD-{n}{s}", f"{p}-CD-{n}{s}", f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}", f"CD-{n}{s}", f"SACD-{n}{s}", n])
         return list(dict.fromkeys(variants))
 
     m_ptc = re.match(r'^(PTC)(\d{4})(\d{3})([A-Za-z]*)$', raw_cat, re.IGNORECASE)
     if m_ptc:
         p, n1, n2, s = m_ptc.group(1).upper(), m_ptc.group(2), m_ptc.group(3), m_ptc.group(4)
         full_num = f"{n1}{n2}"
-        variants.extend([f"{p} {n1} {n2}{s}", f"{p}-{n1}-{n2}{s}", f"{p} {full_num}{s}", f"{p}-{full_num}{s}", f"{p}{full_num}{s}"])
+        variants.extend([f"{p} {n1} {n2}{s}", f"{p}-{n1}-{n2}{s}", f"{p} {full_num}{s}", f"{p}-{full_num}{s}", f"{p}{full_num}{s}", full_num])
         return list(dict.fromkeys(variants))
 
     hm = re.match(r'^(\d{6})(\d{2})?(DI)?$', raw_cat, re.IGNORECASE)
@@ -52,7 +53,7 @@ def expand_catno_variants(raw_cat):
         p, num_raw, s = m2.group(1).upper(), m2.group(2), m2.group(3)
         num_clean = num_raw.lstrip('0') or '0'
         for n in set([num_raw, num_clean]):
-            variants.extend([f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}"])
+            variants.extend([f"{p}-{n}{s}", f"{p} {n}{s}", f"{p}{n}{s}", n])
         return list(dict.fromkeys(variants))
 
     return list(dict.fromkeys(variants))
@@ -71,15 +72,18 @@ def search_mb(raw_cat, folder_name):
     num_m = re.search(r'\d+', raw_cat) if raw_cat else None
     num_str = num_m.group(0) if num_m else ""
 
-    if num_str and num_str not in cat_variants:
-        cat_variants.append(num_str)
+    # Clean folder title (remove trailing format bracket e.g. "(BIS2221 FLAC 16-bit)")
+    clean_title = re.sub(r'\s*\\([^)]*\\)\s*$', '', folder_name).strip()
+    search_title = clean_text_for_search(clean_title)
 
     releases = []
 
-    # Strategy 1: Catalog number Lucene query
+    # Strategy 1: Catalog variants query
     if cat_variants:
-        cat_queries = [f'catno:"{c}"' for c in cat_variants]
-        lucene_q = " OR ".join(cat_queries)
+        cat_queries = [f'catno:"{c}"' for c in cat_variants if len(c) > 1]
+        if num_str:
+            cat_queries.append(f'catno:{num_str}')
+        lucene_q = " OR ".join(dict.fromkeys(cat_queries))
 
         for attempt in range(3):
             try:
@@ -92,10 +96,6 @@ def search_mb(raw_cat, folder_name):
                     time.sleep(3.0 * (attempt + 1))
                 else:
                     break
-
-    # Clean folder title
-    clean_title = re.sub(r'\s*\\([^\\)]*\)\s*$', '', folder_name).strip()
-    search_title = clean_text_for_search(clean_title)
 
     # Strategy 2: Fallback to Release Title + Catalog Number
     if not releases and search_title:
@@ -115,18 +115,6 @@ def search_mb(raw_cat, folder_name):
         for attempt in range(2):
             try:
                 res = musicbrainzngs.search_releases(query=title_q, limit=10)
-                releases = res.get("release-list", [])
-                if releases:
-                    break
-            except Exception:
-                pass
-
-    # Strategy 4: Fallback to Bare Numeric Catalog Search
-    if not releases and num_str:
-        cat_num_q = f'catno:{num_str}'
-        for attempt in range(2):
-            try:
-                res = musicbrainzngs.search_releases(query=cat_num_q, limit=10)
                 releases = res.get("release-list", [])
                 if releases:
                     break
@@ -175,13 +163,13 @@ def main():
 
             label_info = r.get("label-info-list", [])
             cat_found, label_name = "", ""
-            if label_info and isinstance(label_info, (list, tuple)) and label_info:
+            if label_info and isinstance(label_info, (list, tuple)) and len(label_info) > 0:
                 info = label_info[0]
                 if isinstance(info, dict):
-                    cat_found = info.get("catalog-number", "")
+                    cat_found = info.get("catalog-number", "") or ""
                     lbl_obj = info.get("label")
                     if isinstance(lbl_obj, dict):
-                        label_name = lbl_obj.get("name", "")
+                        label_name = lbl_obj.get("name", "") or ""
 
             url = f"https://musicbrainz.org/release/{mbid}"
             beet_cmd = f'beet -c ~/.config/beets/config.yaml import --search-id {mbid} "{folder}"'
