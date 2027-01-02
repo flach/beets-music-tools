@@ -1,4 +1,3 @@
-cat << 'EOF' > ~/Music/beets-music-tools/generate_mbid_list.py
 import os
 import re
 import sys
